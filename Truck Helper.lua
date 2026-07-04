@@ -1,6 +1,6 @@
 script_name("Truck Helper")
 script_author(" KJ // Likuur")
-script_version("2.7")
+script_version("2.8")
 ----------------- [Библиотеки] ---------------------------
 local sampev = require("samp.events")
 local imgui = require 'mimgui'
@@ -51,6 +51,9 @@ local default_settings = {
     	general = {
         moonmonet_theme_enable = true,
 		moonmonet_theme_color = 40703,
+    },
+          theme = {
+        moonmonet_theme_enable = false
     },
     knopa = {
         pochinka = true,   
