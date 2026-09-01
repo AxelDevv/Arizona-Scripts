@@ -1,5 +1,5 @@
 script_name("Truck Helper")
-script_author(" KJ // Likuur")
+script_author(" KJ // AxelDevv")
 script_version("2.8")
 ----------------- [Библиотеки] ---------------------------
 local sampev = require("samp.events")
@@ -145,7 +145,7 @@ function check_update()
 	print('Начинаю проверку на наличие обновлений...')
 	local path = configDirectory .. "/Update_Info.json"
 	os.remove(path)
-	local url = 'https://github.com/LikuurM/Arizona-Scripts/raw/refs/heads/main/Update_Info.json'
+	local url = 'https://github.com/AxelDevv/Arizona-Scripts/raw/refs/heads/main/Update_Info.json'
 	if isMonetLoader() then
 		downloadToFile(url, path, function(type, pos, total_size)
 			if type == "finished" then
