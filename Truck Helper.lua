@@ -1,8 +1,7 @@
 script_name("Truck Helper")
 script_author("AxelDevv")
-script_version("3.2")
+script_version("3.3")
 
----------------------------------------------- [Библиотеки] ----------------------------------------------
 require('lib.moonloader')
 local encoding = require('encoding')
 encoding.default = 'CP1251'
@@ -27,7 +26,6 @@ local IS_MOBILE = (MONET_VERSION ~= nil)
 local sizeX, sizeY = getScreenResolution()
 local DPI = IS_MOBILE and (MONET_DPI_SCALE or 1.0) or 1.0
 
----------------------------------------------- [Настройки и база данных (TruckHelperDB)] ----------------------------------------------
 local workDir = getWorkingDirectory():gsub('\\', '/')
 local configDir = workDir .. '/Truck Helper'
 local dbDir = configDir .. '/TruckHelperDB'
@@ -59,7 +57,7 @@ local weekdayShort = {
 }
 
 local function getRuWeekdayIndex(ts)
-    local w = tonumber(os.date('%w', ts)) or 0 -- 0 = Sunday, 1 = Monday ... 6 = Saturday
+    local w = tonumber(os.date('%w', ts)) or 0
     return (w == 0) and 7 or w
 end
 
@@ -91,7 +89,9 @@ local default_settings = {
         crates_detail = {}
     },
     theme = {
-        moonmonet = 61951
+        mode = 0,
+        moonmonet = 40703,
+        message_color = 40703
     },
     knopa = {
         pochinka = true,
@@ -109,7 +109,6 @@ local default_settings = {
         mainmenu = { x = sizeX * 0.50, y = sizeY * 0.50 }
     }
 }
-
 
 local default_weekdays_db = {
     ['1'] = { money = 0, trips = 0, crates = 0 },
@@ -217,7 +216,13 @@ function load_settings()
     local parsed = readJsonDb(pathSettings)
     if parsed then
         settings = parsed
-        if mergeDefaults(default_settings, settings) then
+        local changed = mergeDefaults(default_settings, settings)
+        if settings.theme and settings.theme.moonmonet == 61951 then
+            settings.theme.moonmonet = 40703
+            settings.theme.message_color = 40703
+            changed = true
+        end
+        if changed then
             save()
         end
     else
@@ -248,18 +253,30 @@ end
 load_settings()
 load_history_db()
 
-if not settings.cfg.autofind_dpi then
-    if IS_MOBILE then
-        settings.cfg.custom_dpi = MONET_DPI_SCALE or 1.0
+local function calcDefaultDpi()
+    local baseScale
+    if IS_MOBILE and MONET_DPI_SCALE then
+        baseScale = MONET_DPI_SCALE
     else
-        settings.cfg.custom_dpi = ((sizeX / 1366) + (sizeY / 768)) / 2
+        baseScale = sizeX / 1366
     end
-    settings.cfg.custom_dpi = tonumber(string.format('%.2f', settings.cfg.custom_dpi))
+    local maxFitScale = (sizeX * 0.90) / 720
+    local fitted = math.min(baseScale, maxFitScale)
+    if fitted < 0.5 then fitted = 0.5 end
+    return tonumber(string.format('%.3f', fitted))
+end
+
+if not settings.cfg.autofind_dpi then
+    settings.cfg.custom_dpi = calcDefaultDpi()
     settings.cfg.autofind_dpi = true
     save()
 end
 
----------------------------------------------- [Переменные состояния] ----------------------------------------------
+if not monet_ok and settings.theme.mode == 0 then
+    settings.theme.mode = 1
+    save()
+end
+
 local currentTab = 1
 local reload_script = false
 local need_update_helper = false
@@ -271,7 +288,6 @@ local InfoBarWin = new.bool(settings.cfg.show_infobar)
 local HelpBarWin = new.bool(settings.cfg.show_helpbar)
 local FoundUpdateWin = new.bool(false)
 
--- UI контролы
 local ui_infobar = new.bool(settings.cfg.show_infobar)
 local ui_helpbar = new.bool(settings.cfg.show_helpbar)
 local ui_vremena = new.bool(settings.cfg.vremena)
@@ -287,6 +303,7 @@ local ui_session_only = new.bool(settings.cfg.show_session_only)
 local ui_auto_engine = new.bool(settings.cfg.auto_engine_lights)
 local ui_dpi = new.float(settings.cfg.custom_dpi)
 local ui_transparent = new.int(settings.cfg.transparent)
+local ui_theme_mode = new.int(settings.theme.mode or 0)
 
 local ui_btn_pochinka = new.bool(settings.knopa.pochinka)
 local ui_btn_fillcar = new.bool(settings.knopa.fillcar)
@@ -297,11 +314,9 @@ local ui_btn_domk = new.bool(settings.knopa.domk)
 local ui_btn_lights = new.bool(settings.knopa.lights)
 local ui_btn_cruise = new.bool(settings.knopa.cruise)
 
--- Фильтры логов во вкладке "Логи и БД"
-local logFilterType = 1 -- 1 = Все, 2 = Рейсы, 3 = Ларцы и бонусы
+local logFilterType = 1
 local logSearchBuf = new.char[64]('')
 
--- Статистика за текущую сессию (смену)
 local sessionStats = {
     money = 0,
     crates = 0,
@@ -309,36 +324,35 @@ local sessionStats = {
     crates_detail = {}
 }
 
--- Буфер текущего незавершённого рейса (чтобы объединить зарплату, бонус и ларцы в одну красивую запись рейса)
 local currentTripBuffer = {
     active = false,
     route = 'Не определён',
     baseSalary = 0,
     bonusSalary = 0,
-    crates = {},
-    finishTimer = nil
+    crates = {}
 }
 
--- Статус рейса
 local weightStatus = 'Не пройдено'
 local weightPassed = false
 local routeDirection = 'Ожидание рейса'
 local onActiveShift = false
 local timerRunning = false
 local elapsedSeconds = new.int(settings.cfg.time or 0)
-local cruiseActive = false
-local cruiseTargetSpeed = new.int(settings.cfg.cruise_speed or 90)
+local CruiseControl = {
+    active = false,
+    wait_point = false,
+    point = { x = 0, y = 0, z = 0 }
+}
 local lastSaveClock = os.clock()
 
--- Кэш цветов
 local themeCache = {
     hex = '{009EFF}',
-    u32 = 0xFF009EFF,
+    u32 = 40703,
     accentVec4 = imgui.ImVec4(0.0, 0.62, 1.0, 1.0)
 }
 local mmcolor = new.float[3](0.0, 0.62, 1.0)
+local msgcolor = new.float[3](0.0, 0.62, 1.0)
 
----------------------------------------------- [Утилиты, парсинг и логирование] ----------------------------------------------
 local function icon(name)
     if fa_ok and fa and fa[name] then
         return fa[name] .. ' '
@@ -360,6 +374,22 @@ local function join_argb(a, r, g, b)
     argb = bit.bor(argb, bit.lshift(r, 16))
     argb = bit.bor(argb, bit.lshift(a, 24))
     return argb
+end
+
+local function argbToHexWithoutAlpha(r, g, b)
+    return string.format('%02X%02X%02X', math.floor(r), math.floor(g), math.floor(b))
+end
+
+local function color_to_float3(color)
+    local _, r, g, b = explode_argb(color)
+    return r / 255, g / 255, b / 255
+end
+
+local function syncChatColorFromArgb(argb)
+    local _, r, g, b = explode_argb(argb)
+    local hex = argbToHexWithoutAlpha(r, g, b)
+    themeCache.hex = '{' .. hex .. '}'
+    themeCache.u32 = join_argb(0, r, g, b)
 end
 
 local function ColorAccentsAdapter(color)
@@ -390,7 +420,6 @@ function separator(number)
     return (formatted:gsub('^%s+', ''))
 end
 
--- Добавление записи в базу данных логов с точным временем до секунды [ЧЧ:ММ:СС]
 local function addLogEntry(entryType, summaryText, moneyAmount, routeName, itemsText)
     local now = os.time()
     local timeStr = os.date('%H:%M:%S', now)
@@ -402,7 +431,7 @@ local function addLogEntry(entryType, summaryText, moneyAmount, routeName, items
         date = dateStr,
         time = timeStr,
         weekday = wdIdx,
-        type = entryType, -- 'trip', 'crate', 'bonus', 'event'
+        type = entryType,
         text = summaryText,
         money = moneyAmount or 0,
         route = routeName or '',
@@ -450,7 +479,6 @@ local function addCrateStat(crateName, count)
     recordWeekdayStats(0, 0, count)
 end
 
--- Финализация записи завершённого рейса (собирает зарплату + бонус + выпавшие в конце рейса ларцы)
 local function flushCompletedTrip()
     if not currentTripBuffer.active then return end
     local totalTripMoney = currentTripBuffer.baseSalary + currentTripBuffer.bonusSalary
@@ -479,54 +507,143 @@ local function flushCompletedTrip()
     currentTripBuffer.crates = {}
 end
 
-function apply_theme()
-    local alphaMult = (settings.cfg.transparent or 85) / 100
+local function apply_base_style()
     local scale = settings.cfg.custom_dpi or 1.0
-
     local style = imgui.GetStyle()
-    local colors = style.Colors
-    local clr = imgui.Col
 
-    style.WindowPadding = imgui.ImVec2(10 * scale, 10 * scale)
-    style.FramePadding = imgui.ImVec2(8 * scale, 6 * scale)
-    style.ItemSpacing = imgui.ImVec2(8 * scale, 6 * scale)
+    style.WindowPadding = imgui.ImVec2(8 * scale, 8 * scale)
+    style.FramePadding = imgui.ImVec2(7 * scale, 5 * scale)
+    style.ItemSpacing = imgui.ImVec2(7 * scale, 5 * scale)
     style.ItemInnerSpacing = imgui.ImVec2(4 * scale, 4 * scale)
     style.TouchExtraPadding = imgui.ImVec2(2 * scale, 2 * scale)
-    style.IndentSpacing = 12 * scale
-    style.ScrollbarSize = 12 * scale
-    style.GrabMinSize = 14 * scale
+    style.IndentSpacing = 10 * scale
+    style.ScrollbarSize = (IS_MOBILE and 14 or 10) * scale
+    style.GrabMinSize = 12 * scale
 
     style.WindowBorderSize = 1 * scale
     style.ChildBorderSize = 1 * scale
     style.PopupBorderSize = 1 * scale
-    style.FrameBorderSize = 0
-    style.TabBorderSize = 0
+    style.FrameBorderSize = 1 * scale
+    style.TabBorderSize = 1 * scale
 
-    style.WindowRounding = 12 * scale
-    style.ChildRounding = 10 * scale
-    style.FrameRounding = 8 * scale
-    style.PopupRounding = 10 * scale
-    style.ScrollbarRounding = 8 * scale
-    style.GrabRounding = 8 * scale
-    style.TabRounding = 8 * scale
+    style.WindowRounding = 10 * scale
+    style.ChildRounding = 8 * scale
+    style.FrameRounding = 7 * scale
+    style.PopupRounding = 8 * scale
+    style.ScrollbarRounding = 7 * scale
+    style.GrabRounding = 7 * scale
+    style.TabRounding = 7 * scale
 
     style.WindowTitleAlign = imgui.ImVec2(0.5, 0.5)
     style.ButtonTextAlign = imgui.ImVec2(0.5, 0.5)
+end
+
+function apply_dark_theme()
+    apply_base_style()
+    local alpha = (settings.cfg.transparent or 85) / 100
+    local colors = imgui.GetStyle().Colors
+    local clr = imgui.Col
+
+    syncChatColorFromArgb(settings.theme.message_color or 40703)
+    themeCache.accentVec4 = imgui.ImVec4(0.35, 0.72, 1.00, 1.00)
+
+    colors[clr.Text] = imgui.ImVec4(1.00, 1.00, 1.00, 1.00)
+    colors[clr.TextDisabled] = imgui.ImVec4(0.50, 0.50, 0.50, 1.00)
+    colors[clr.WindowBg] = imgui.ImVec4(0.07, 0.07, 0.07, alpha)
+    colors[clr.ChildBg] = imgui.ImVec4(0.09, 0.09, 0.10, alpha)
+    colors[clr.PopupBg] = imgui.ImVec4(0.08, 0.08, 0.09, 0.96)
+    colors[clr.Border] = imgui.ImVec4(0.25, 0.25, 0.27, alpha)
+    colors[clr.BorderShadow] = imgui.ImVec4(0.00, 0.00, 0.00, 0.00)
+    colors[clr.Separator] = imgui.ImVec4(0.25, 0.25, 0.27, alpha)
+    colors[clr.FrameBg] = imgui.ImVec4(0.14, 0.14, 0.15, alpha)
+    colors[clr.FrameBgHovered] = imgui.ImVec4(0.24, 0.24, 0.26, alpha)
+    colors[clr.FrameBgActive] = imgui.ImVec4(0.28, 0.28, 0.30, alpha)
+    colors[clr.TitleBg] = imgui.ImVec4(0.10, 0.10, 0.11, alpha)
+    colors[clr.TitleBgActive] = imgui.ImVec4(0.13, 0.13, 0.14, alpha)
+    colors[clr.TitleBgCollapsed] = imgui.ImVec4(0.10, 0.10, 0.11, alpha)
+    colors[clr.MenuBarBg] = imgui.ImVec4(0.12, 0.12, 0.12, alpha)
+    colors[clr.ScrollbarBg] = imgui.ImVec4(0.05, 0.05, 0.05, 0.00)
+    colors[clr.ScrollbarGrab] = imgui.ImVec4(0.28, 0.28, 0.30, alpha)
+    colors[clr.ScrollbarGrabHovered] = imgui.ImVec4(0.41, 0.41, 0.43, alpha)
+    colors[clr.ScrollbarGrabActive] = imgui.ImVec4(0.51, 0.51, 0.53, alpha)
+    colors[clr.CheckMark] = imgui.ImVec4(1.00, 1.00, 1.00, 1.00)
+    colors[clr.SliderGrab] = imgui.ImVec4(0.32, 0.32, 0.35, 1.00)
+    colors[clr.SliderGrabActive] = imgui.ImVec4(0.48, 0.48, 0.52, 1.00)
+    colors[clr.Button] = imgui.ImVec4(0.16, 0.16, 0.18, alpha)
+    colors[clr.ButtonHovered] = imgui.ImVec4(0.25, 0.25, 0.28, 1.00)
+    colors[clr.ButtonActive] = imgui.ImVec4(0.32, 0.32, 0.36, 1.00)
+    colors[clr.Header] = imgui.ImVec4(0.20, 0.20, 0.22, alpha)
+    colors[clr.HeaderHovered] = imgui.ImVec4(0.28, 0.28, 0.30, 1.00)
+    colors[clr.HeaderActive] = imgui.ImVec4(0.34, 0.34, 0.36, 1.00)
+end
+
+function apply_white_theme()
+    apply_base_style()
+    local alpha = (settings.cfg.transparent or 85) / 100
+    local colors = imgui.GetStyle().Colors
+    local clr = imgui.Col
+
+    syncChatColorFromArgb(settings.theme.message_color or 40703)
+    themeCache.accentVec4 = imgui.ImVec4(0.05, 0.42, 0.82, 1.00)
+
+    colors[clr.Text] = imgui.ImVec4(0.06, 0.06, 0.08, 1.00)
+    colors[clr.TextDisabled] = imgui.ImVec4(0.45, 0.45, 0.48, 1.00)
+    colors[clr.WindowBg] = imgui.ImVec4(0.94, 0.94, 0.95, alpha)
+    colors[clr.ChildBg] = imgui.ImVec4(0.90, 0.90, 0.92, alpha)
+    colors[clr.PopupBg] = imgui.ImVec4(0.95, 0.95, 0.96, 0.98)
+    colors[clr.Border] = imgui.ImVec4(0.65, 0.65, 0.70, alpha)
+    colors[clr.BorderShadow] = imgui.ImVec4(0.00, 0.00, 0.00, 0.00)
+    colors[clr.Separator] = imgui.ImVec4(0.70, 0.70, 0.75, alpha)
+    colors[clr.FrameBg] = imgui.ImVec4(0.84, 0.85, 0.88, alpha)
+    colors[clr.FrameBgHovered] = imgui.ImVec4(0.78, 0.84, 0.92, alpha)
+    colors[clr.FrameBgActive] = imgui.ImVec4(0.70, 0.80, 0.92, alpha)
+    colors[clr.TitleBg] = imgui.ImVec4(0.86, 0.87, 0.89, alpha)
+    colors[clr.TitleBgActive] = imgui.ImVec4(0.82, 0.84, 0.88, alpha)
+    colors[clr.TitleBgCollapsed] = imgui.ImVec4(0.86, 0.87, 0.89, alpha)
+    colors[clr.MenuBarBg] = imgui.ImVec4(0.88, 0.88, 0.90, alpha)
+    colors[clr.ScrollbarBg] = imgui.ImVec4(0.02, 0.02, 0.02, 0.00)
+    colors[clr.ScrollbarGrab] = imgui.ImVec4(0.55, 0.55, 0.60, alpha)
+    colors[clr.ScrollbarGrabHovered] = imgui.ImVec4(0.45, 0.45, 0.50, alpha)
+    colors[clr.ScrollbarGrabActive] = imgui.ImVec4(0.35, 0.35, 0.40, alpha)
+    colors[clr.CheckMark] = imgui.ImVec4(0.05, 0.45, 0.85, 1.00)
+    colors[clr.SliderGrab] = imgui.ImVec4(0.05, 0.48, 0.85, 1.00)
+    colors[clr.SliderGrabActive] = imgui.ImVec4(0.00, 0.38, 0.75, 1.00)
+    colors[clr.Button] = imgui.ImVec4(0.80, 0.83, 0.88, alpha)
+    colors[clr.ButtonHovered] = imgui.ImVec4(0.72, 0.78, 0.86, 1.00)
+    colors[clr.ButtonActive] = imgui.ImVec4(0.64, 0.72, 0.84, 1.00)
+    colors[clr.Header] = imgui.ImVec4(0.76, 0.81, 0.88, alpha)
+    colors[clr.HeaderHovered] = imgui.ImVec4(0.68, 0.76, 0.86, 1.00)
+    colors[clr.HeaderActive] = imgui.ImVec4(0.60, 0.70, 0.84, 1.00)
+end
+
+function apply_theme()
+    local mode = settings.theme.mode or 0
+    if mode == 1 then
+        apply_dark_theme()
+        return
+    elseif mode == 2 then
+        apply_white_theme()
+        return
+    end
+
+    apply_base_style()
+    local alphaMult = (settings.cfg.transparent or 85) / 100
+    local colors = imgui.GetStyle().Colors
+    local clr = imgui.Col
 
     if monet_ok and monet then
         local gen = monet.buildColors(settings.theme.moonmonet, 1.0, true)
-        local _, r, g, b = explode_argb(gen.accent1.color_300)
-        themeCache.hex = '{' .. string.format('%02X%02X%02X', r, g, b) .. '}'
-        themeCache.u32 = gen.accent1.color_300
-        themeCache.accentVec4 = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
+        syncChatColorFromArgb(settings.theme.moonmonet)
+        themeCache.accentVec4 = ColorAccentsAdapter(gen.accent1.color_300):as_vec4()
 
         colors[clr.Text] = ColorAccentsAdapter(gen.accent2.color_50):as_vec4()
         colors[clr.TextDisabled] = ColorAccentsAdapter(gen.neutral1.color_500):as_vec4()
         colors[clr.WindowBg] = ColorAccentsAdapter(gen.neutral1.color_900):apply_alpha(math.floor(245 * alphaMult)):as_vec4()
         colors[clr.ChildBg] = ColorAccentsAdapter(gen.neutral1.color_800):apply_alpha(math.floor(210 * alphaMult)):as_vec4()
-        colors[clr.PopupBg] = ColorAccentsAdapter(gen.neutral1.color_800):apply_alpha(245):as_vec4()
-        colors[clr.Border] = ColorAccentsAdapter(gen.accent1.color_300):apply_alpha(90):as_vec4()
-        colors[clr.Separator] = ColorAccentsAdapter(gen.accent1.color_300):apply_alpha(70):as_vec4()
+        colors[clr.PopupBg] = ColorAccentsAdapter(gen.neutral1.color_800):apply_alpha(248):as_vec4()
+        colors[clr.Border] = ColorAccentsAdapter(gen.accent1.color_300):apply_alpha(95):as_vec4()
+        colors[clr.BorderShadow] = imgui.ImVec4(0.00, 0.00, 0.00, 0.00)
+        colors[clr.Separator] = ColorAccentsAdapter(gen.accent1.color_300):apply_alpha(75):as_vec4()
         colors[clr.FrameBg] = ColorAccentsAdapter(gen.accent2.color_700):apply_alpha(150):as_vec4()
         colors[clr.FrameBgHovered] = ColorAccentsAdapter(gen.accent2.color_600):apply_alpha(190):as_vec4()
         colors[clr.FrameBgActive] = ColorAccentsAdapter(gen.accent1.color_600):apply_alpha(210):as_vec4()
@@ -536,7 +653,7 @@ function apply_theme()
         colors[clr.CheckMark] = ColorAccentsAdapter(gen.accent1.color_300):as_vec4()
         colors[clr.SliderGrab] = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
         colors[clr.SliderGrabActive] = ColorAccentsAdapter(gen.accent1.color_200):as_vec4()
-        colors[clr.Button] = ColorAccentsAdapter(gen.accent1.color_600):apply_alpha(210):as_vec4()
+        colors[clr.Button] = ColorAccentsAdapter(gen.accent1.color_600):apply_alpha(215):as_vec4()
         colors[clr.ButtonHovered] = ColorAccentsAdapter(gen.accent1.color_500):as_vec4()
         colors[clr.ButtonActive] = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
         colors[clr.Header] = ColorAccentsAdapter(gen.accent1.color_600):apply_alpha(180):as_vec4()
@@ -547,16 +664,12 @@ function apply_theme()
         colors[clr.ScrollbarGrabHovered] = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
         colors[clr.ScrollbarGrabActive] = ColorAccentsAdapter(gen.accent1.color_300):as_vec4()
     else
-        colors[clr.WindowBg] = imgui.ImVec4(0.08, 0.09, 0.11, 0.92 * alphaMult)
-        colors[clr.ChildBg] = imgui.ImVec4(0.12, 0.13, 0.16, 0.85 * alphaMult)
-        colors[clr.Button] = imgui.ImVec4(0.16, 0.45, 0.78, 0.85)
-        colors[clr.ButtonHovered] = imgui.ImVec4(0.20, 0.53, 0.88, 1.00)
-        colors[clr.ButtonActive] = imgui.ImVec4(0.12, 0.38, 0.68, 1.00)
+        apply_dark_theme()
     end
 end
 
 function msg(text)
-    sampAddChatMessage('[Truck Helper]: {FFFFFF}' .. text, themeCache.u32)
+    sampAddChatMessage(themeCache.hex .. '[Truck Helper]: {FFFFFF}' .. text, themeCache.u32)
 end
 
 function show_arz_notify(ntype, title, text, duration)
@@ -622,7 +735,6 @@ function openLink(link)
     end
 end
 
----------------------------------------------- [Безопасный калькулятор] ----------------------------------------------
 local function safeEvalMath(expr)
     local clean = expr:gsub('%s+', ''):gsub(',', '.')
     if #clean == 0 or clean:find('[^%d%+%-%*%/%%%.%(%)]') then
@@ -637,7 +749,6 @@ local function safeEvalMath(expr)
     return nil
 end
 
----------------------------------------------- [Обновления] ----------------------------------------------
 function downloadToFile(url, path, callback, progressInterval)
     if not effil_ok then return end
     callback = callback or function() end
@@ -760,7 +871,6 @@ function downloadFileFromUrlToPath(url, path)
     end
 end
 
----------------------------------------------- [SAMP Events & Логика рейса] ----------------------------------------------
 local navigatorRoutes = {
     x = {
         { 1484, 'Лас-Вентурас — Диллимор' },
@@ -809,17 +919,14 @@ end
 function sampev.onServerMessage(color, text)
     local cleanText = stripColors(text)
 
-    -- Защита от фейковых сообщений игроков
     if cleanText:find('^%[.-%]%s*.-%[%d+%]:') or cleanText:find('^[A-Za-z0-9_]+%[%d+%]:') or cleanText:find('говорит:') then
         return
     end
 
-    -- Начало рейса / взятие прицепа
     if cleanText:find('Вы успешно взяли груз') or cleanText:find('Доставьте груз') or cleanText:find('взвешивание') then
         onActiveShift = true
     end
 
-    -- Взвешивание
     if cleanText:find('Взвешивание завершено') then
         weightStatus = 'Пройдено'
         weightPassed = true
@@ -828,7 +935,6 @@ function sampev.onServerMessage(color, text)
         addLogEntry('event', 'Пройдено взвешивание груза', 0, routeDirection, '')
     end
 
-    -- Выпадение любых ларцов и боксов
     local itemName, itemQty = cleanText:match("Вам [бБ]ыл добавлен предмет '([^']+)'%s*%(x(%d+)%)")
     if not itemName then
         itemName = cleanText:match("Вам [бБ]ыл добавлен предмет '([^']+)'")
@@ -852,7 +958,6 @@ function sampev.onServerMessage(color, text)
             save()
             show_arz_notify('success', 'Выпал ларец!', itemName .. ' (+' .. qty .. ' шт.) | Всего: ' .. sessionStats.crates, 2800)
 
-            -- Если рейс только что завершился (в пределах 2.5 сек), прикрепляем ларец прямо к записи этого рейса
             if currentTripBuffer.active then
                 currentTripBuffer.crates[itemName] = (currentTripBuffer.crates[itemName] or 0) + qty
             else
@@ -861,10 +966,8 @@ function sampev.onServerMessage(color, text)
         end
     end
 
-    -- Основная зарплата за рейс
     local rawSalary = cleanText:match('Ваша зарплата за рейс:%s*%$([%d%.,%s]+)')
     if rawSalary then
-        -- Если предыдущий буфер не был сброшен, закрываем его
         if currentTripBuffer.active then
             flushCompletedTrip()
         end
@@ -875,7 +978,6 @@ function sampev.onServerMessage(color, text)
         sessionStats.trips = sessionStats.trips + 1
         recordWeekdayStats(0, 1, 0)
 
-        -- Открываем буфер сбора данных о завершённом рейсе на 1.5 секунды (чтобы поймать семейный бонус и ларцы, которые приходят следом в чат)
         currentTripBuffer.active = true
         currentTripBuffer.route = routeDirection
         currentTripBuffer.baseSalary = num
@@ -894,7 +996,6 @@ function sampev.onServerMessage(color, text)
         show_arz_notify('info', 'Рейс #' .. sessionStats.trips .. ' завершён', 'Заработано: $' .. separator(num), 2800)
     end
 
-    -- Семейные улучшения (доп. зарплата)
     local rawFam = cleanText:match('Благодаря улучшениям вашей семьи вы получаете дополнительную зарплату:%s*%$([%d%.,%s]+)')
     if rawFam then
         local num = parseMoney(rawFam)
@@ -907,7 +1008,6 @@ function sampev.onServerMessage(color, text)
         end
     end
 
-    -- Бонусы / премии за рейс / навык
     local rawBonus = cleanText:match('Дополнительная премия за рейс:%s*%$([%d%.,%s]+)')
         or cleanText:match('Бонус за навык дальнобойщика:%s*%$([%d%.,%s]+)')
         or cleanText:match('Вы получили премию:%s*%$([%d%.,%s]+)')
@@ -922,7 +1022,6 @@ function sampev.onServerMessage(color, text)
         end
     end
 
-    -- Завершение смены
     if cleanText:find('Вы закончили рабочий день') or cleanText:find('Рабочий день завершён') then
         flushCompletedTrip()
         onActiveShift = false
@@ -968,11 +1067,18 @@ function sampev.onDisplayGameText(style, time, text)
     end
 end
 
----------------------------------------------- [ImGui Инициализация и хелперы] ----------------------------------------------
+function sampev.onTogglePlayerControllable(controllable)
+    if CruiseControl.active and not controllable then
+        stopCruiseControl()
+    end
+end
+
 imgui.OnInitialize(function()
     imgui.GetIO().IniFilename = nil
-    local tmp = imgui.ColorConvertU32ToFloat4(settings.theme.moonmonet)
-    mmcolor = new.float[3](tmp.z, tmp.y, tmp.x)
+    local r1, g1, b1 = color_to_float3(settings.theme.moonmonet or 40703)
+    mmcolor = new.float[3](r1, g1, b1)
+    local r2, g2, b2 = color_to_float3(settings.theme.message_color or 40703)
+    msgcolor = new.float[3](r2, g2, b2)
 
     local config = imgui.ImFontConfig()
     config.MergeMode = true
@@ -995,6 +1101,19 @@ local function CenterText(text)
     imgui.Text(text)
 end
 
+local function CenterColumnText(text)
+    local visible = text:match('(.+)##.+') or text
+    imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() * 0.5)) - imgui.CalcTextSize(visible).x * 0.5)
+    imgui.Text(text)
+end
+
+local function CenterColumnSmallButton(text)
+    local visible = text:match('(.+)##.+') or text
+    local btnWidth = imgui.CalcTextSize(visible).x + imgui.GetStyle().FramePadding.x * 2
+    imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() * 0.5)) - btnWidth * 0.5)
+    return imgui.SmallButton(text)
+end
+
 local function ColoredBadge(text, colorVec4)
     imgui.TextColored(colorVec4, text)
 end
@@ -1013,7 +1132,6 @@ local function calcMoneyPerHour()
     return math.floor((money / sec) * 3600)
 end
 
----------------------------------------------- [Окно 1: Инфобар] ----------------------------------------------
 imgui.OnFrame(function() return InfoBarWin[0] end, function()
     imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.infobar.x, settings.windows_pos.infobar.y), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
     imgui.Begin('##TruckInfoBar', InfoBarWin, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.AlwaysAutoResize)
@@ -1039,7 +1157,7 @@ imgui.OnFrame(function() return InfoBarWin[0] end, function()
 
     if settings.cfg.zarplata then
         local tag = settings.cfg.show_session_only and u8(' (смена): ') or u8(': ')
-        imgui.Text(icon('CIRCLE_DOLLAR') .. u8('Доход') .. tag .. separator(dispMoney) .. '$')
+        imgui.Text(icon('SACK_DOLLAR') .. u8('Доход') .. tag .. separator(dispMoney) .. '$')
     end
 
     if settings.cfg.zarplata_hour then
@@ -1068,26 +1186,29 @@ imgui.OnFrame(function() return InfoBarWin[0] end, function()
         end
     end
 
-    if cruiseActive then
-        imgui.TextColored(imgui.ImVec4(0.35, 0.85, 1.0, 1.0), icon('GAUGE_HIGH') .. u8('Круиз: ') .. tostring(cruiseTargetSpeed[0]) .. u8(' км/ч'))
+    if CruiseControl.active then
+        imgui.TextColored(imgui.ImVec4(0.35, 0.90, 0.45, 1.0), icon('GAUGE_HIGH') .. u8('Круиз: Едет по GPS'))
+    elseif CruiseControl.wait_point then
+        imgui.TextColored(imgui.ImVec4(1.0, 0.80, 0.35, 1.0), icon('GAUGE_HIGH') .. u8('Круиз: Ждёт метку'))
     end
 
     imgui.End()
 end)
 
----------------------------------------------- [Окно 2: Панель быстрых кнопок (HelpBar)] ----------------------------------------------
 imgui.OnFrame(function() return HelpBarWin[0] end, function()
     local scale = settings.cfg.custom_dpi or 1.0
     imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.helpbar.x, settings.windows_pos.helpbar.y), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
-    imgui.Begin('##TruckHelpBar', HelpBarWin, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoBackground)
+    imgui.PushStyleVarVec2(imgui.StyleVar.ItemSpacing, imgui.ImVec2(4 * scale, 3 * scale))
+    imgui.PushStyleVarVec2(imgui.StyleVar.FramePadding, imgui.ImVec2(4 * scale, 2 * scale))
+    imgui.Begin('##TruckHelpBar', HelpBarWin, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoBackground + imgui.WindowFlags.NoScrollbar)
 
     local pos = imgui.GetWindowPos()
     local sz = imgui.GetWindowSize()
     settings.windows_pos.helpbar.x = pos.x + sz.x * 0.5
     settings.windows_pos.helpbar.y = pos.y + sz.y * 0.5
 
-    local btnW = 128 * scale
-    local btnH = 34 * scale
+    local btnW = 100 * scale
+    local btnH = 25 * scale
 
     if settings.knopa.pochinka then
         if imgui.Button(icon('WRENCH') .. u8'Починить', imgui.ImVec2(btnW, btnH)) then
@@ -1132,16 +1253,16 @@ imgui.OnFrame(function() return HelpBarWin[0] end, function()
     end
 
     if settings.knopa.cruise then
-        local cLabel = cruiseActive and (icon('GAUGE_HIGH') .. u8'Круиз: ВКЛ') or (icon('GAUGE_HIGH') .. u8'Круиз: ВЫКЛ')
+        local cLabel = (CruiseControl.active or CruiseControl.wait_point) and (icon('GAUGE_HIGH') .. u8'Круиз: ВКЛ') or (icon('GAUGE_HIGH') .. u8'Круиз')
         if imgui.Button(cLabel, imgui.ImVec2(btnW, btnH)) then
             toggleCruise()
         end
     end
 
     imgui.End()
+    imgui.PopStyleVar(2)
 end)
 
----------------------------------------------- [Окно 3: Главное меню /db] ----------------------------------------------
 imgui.OnFrame(function() return MainMenu[0] end, function()
     local scale = settings.cfg.custom_dpi or 1.0
     local winW = math.min(sizeX * 0.94, 720 * scale)
@@ -1150,10 +1271,10 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
     imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
     imgui.SetNextWindowSize(imgui.ImVec2(winW, winH), imgui.Cond.Always)
 
-    imgui.Begin(icon('TRUCK') .. u8'Truck Helper v' .. thisScript().version .. '  |  Mobile & PC', MainMenu, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize)
+    imgui.Begin(icon('TRUCK') .. u8'Truck Helper ' .. icon('TRUCK'), MainMenu, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize)
 
     local availW = imgui.GetContentRegionAvail().x
-    local navBtnW = (availW - 32 * scale) / 5
+    local navBtnW = (availW - 28 * scale) / 5
     local navBtnH = 34 * scale
 
     local tabs = {
@@ -1168,7 +1289,7 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
         if i > 1 then imgui.SameLine() end
         local isSelected = (currentTab == t.id)
         if not isSelected then
-            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.18, 0.20, 0.24, 0.85))
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.16, 0.17, 0.20, 0.75))
         end
         if imgui.Button(t.label, imgui.ImVec2(navBtnW, navBtnH)) then
             currentTab = t.id
@@ -1179,124 +1300,136 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
     end
 
     imgui.Spacing()
-    imgui.BeginChild('##MainContent', imgui.ImVec2(0, 0), true)
 
-    -- ВКЛАДКА 1: РЕЙС И ИНФОБАР
     if currentTab == 1 then
-        SectionHeader(icon('COINS') .. u8'Сводка заработка и лута')
-        imgui.Columns(2, '##summary_cols', false)
-        imgui.TextColored(imgui.ImVec4(0.45, 0.85, 1.0, 1.0), u8'Текущая сессия (смена):')
-        imgui.Text(u8'• Заработано: $' .. separator(sessionStats.money))
-        imgui.Text(u8'• Рейсов выполнено: ' .. tostring(sessionStats.trips))
-        imgui.Text(u8'• Выпало ларцов: ' .. tostring(sessionStats.crates) .. u8(' шт.'))
-
-        imgui.NextColumn()
-        imgui.TextColored(imgui.ImVec4(0.45, 0.95, 0.55, 1.0), u8'За всё время:')
-        imgui.Text(u8'• Заработано: $' .. separator(settings.stats.zarplatas))
-        imgui.Text(u8'• Рейсов выполнено: ' .. tostring(settings.stats.reys))
-        imgui.Text(u8'• Выпало ларцов: ' .. tostring(settings.stats.boxing) .. u8(' шт.'))
-        imgui.Columns(1)
-
-        if settings.stats.crates_detail and next(settings.stats.crates_detail) ~= nil then
+        if imgui.BeginChild('##Tab1Summary', imgui.ImVec2(0, 128 * scale), true) then
+            CenterText(icon('COINS') .. u8'Сводка заработка и лута ' .. icon('COINS'))
+            imgui.Separator()
             imgui.Spacing()
-            local detailParts = {}
-            for cName, cCount in pairs(settings.stats.crates_detail) do
-                table.insert(detailParts, cName .. ': ' .. tostring(cCount))
+            imgui.Columns(2, '##summary_cols', false)
+            imgui.TextColored(imgui.ImVec4(0.45, 0.85, 1.0, 1.0), icon('CLOCK') .. u8'Текущая сессия (смена):')
+            imgui.Text(icon('SACK_DOLLAR') .. u8'Заработано: $' .. separator(sessionStats.money))
+            imgui.Text(icon('ROAD') .. u8'Рейсов выполнено: ' .. tostring(sessionStats.trips))
+            imgui.Text(icon('BOX') .. u8'Выпало ларцов: ' .. tostring(sessionStats.crates) .. u8(' шт.'))
+
+            imgui.NextColumn()
+            imgui.TextColored(imgui.ImVec4(0.45, 0.95, 0.55, 1.0), icon('CHART_LINE') .. u8'За всё время:')
+            imgui.Text(icon('SACK_DOLLAR') .. u8'Заработано: $' .. separator(settings.stats.zarplatas))
+            imgui.Text(icon('ROAD') .. u8'Рейсов выполнено: ' .. tostring(settings.stats.reys))
+            imgui.Text(icon('BOX') .. u8'Выпало ларцов: ' .. tostring(settings.stats.boxing) .. u8(' шт.'))
+            imgui.Columns(1)
+
+            if settings.stats.crates_detail and next(settings.stats.crates_detail) ~= nil then
+                imgui.Separator()
+                local detailParts = {}
+                for cName, cCount in pairs(settings.stats.crates_detail) do
+                    table.insert(detailParts, cName .. ': ' .. tostring(cCount))
+                end
+                imgui.TextWrapped(u8('Детализация ларцов: ' .. table.concat(detailParts, ' | ')))
             end
-            imgui.TextWrapped(u8('Детализация ларцов: ' .. table.concat(detailParts, ' | ')))
+            imgui.EndChild()
         end
 
-        SectionHeader(icon('DESKTOP') .. u8'Настройка инфобара')
+        imgui.Spacing()
 
-        if imgui.Checkbox(u8'Показывать инфобар на экране', ui_infobar) then
-            settings.cfg.show_infobar = ui_infobar[0]
-            InfoBarWin[0] = ui_infobar[0]
-            save()
-        end
-        imgui.SameLine()
-        if imgui.Checkbox(u8'В инфобаре только текущая сессия', ui_session_only) then
-            settings.cfg.show_session_only = ui_session_only[0]
-            save()
+        if imgui.BeginChild('##Tab1Hud', imgui.ImVec2(0, 0), true) then
+            CenterText(icon('DESKTOP') .. u8'Настройка инфобара и управление ' .. icon('DESKTOP'))
+            imgui.Separator()
+            imgui.Spacing()
+
+            if imgui.Checkbox(u8'Показывать инфобар на экране', ui_infobar) then
+                settings.cfg.show_infobar = ui_infobar[0]
+                InfoBarWin[0] = ui_infobar[0]
+                save()
+            end
+            imgui.SameLine()
+            if imgui.Checkbox(u8'В инфобаре только текущая сессия', ui_session_only) then
+                settings.cfg.show_session_only = ui_session_only[0]
+                save()
+            end
+
+            imgui.Separator()
+            imgui.Columns(2, '##hud_cols', false)
+            if imgui.Checkbox(u8'Секундомер рейса', ui_vremena) then
+                settings.cfg.vremena = ui_vremena[0]
+                save()
+            end
+            if imgui.Checkbox(u8'Текущее время', ui_realtime) then
+                settings.cfg.realtime = ui_realtime[0]
+                save()
+            end
+            if imgui.Checkbox(u8'Заработок ($)', ui_zarplata) then
+                settings.cfg.zarplata = ui_zarplata[0]
+                save()
+            end
+            if imgui.Checkbox(u8'Прогноз дохода в час ($/ч)', ui_zarplata_hour) then
+                settings.cfg.zarplata_hour = ui_zarplata_hour[0]
+                save()
+            end
+
+            imgui.NextColumn()
+
+            if imgui.Checkbox(u8'Счётчик ларцов', ui_larci) then
+                settings.cfg.larci = ui_larci[0]
+                save()
+            end
+            if imgui.Checkbox(u8'Количество рейсов', ui_reisi) then
+                settings.cfg.reisi = ui_reisi[0]
+                save()
+            end
+            if imgui.Checkbox(u8'Навигатор маршрута', ui_innavigator) then
+                settings.cfg.innavigator = ui_innavigator[0]
+                save()
+            end
+            if imgui.Checkbox(u8'Статус взвешивания', ui_invzvesh) then
+                settings.cfg.invzvesh = ui_invzvesh[0]
+                save()
+            end
+            imgui.Columns(1)
+
+            imgui.Separator()
+            imgui.Spacing()
+
+            local actionW = (imgui.GetContentRegionAvail().x - 21 * scale) / 4
+            local actionH = 34 * scale
+
+            if imgui.Button(timerRunning and (icon('PAUSE') .. u8'Пауза') or (icon('PLAY') .. u8'Старт'), imgui.ImVec2(actionW, actionH)) then
+                timerRunning = not timerRunning
+            end
+            imgui.SameLine()
+            if imgui.Button(icon('ROTATE_LEFT') .. u8'Таймер: 0', imgui.ImVec2(actionW, actionH)) then
+                elapsedSeconds[0] = 0
+                settings.cfg.time = 0
+                timerRunning = false
+                save()
+                msg('Секундомер обнулён.')
+            end
+            imgui.SameLine()
+            if imgui.Button(icon('BROOM') .. u8'Сброс сессии', imgui.ImVec2(actionW, actionH)) then
+                sessionStats.money = 0
+                sessionStats.crates = 0
+                sessionStats.trips = 0
+                sessionStats.crates_detail = {}
+                msg('Статистика текущей сессии обнулена!')
+            end
+            imgui.SameLine()
+            if imgui.Button(icon('TRASH_CAN') .. u8'Сброс всего', imgui.ImVec2(actionW, actionH)) then
+                settings.stats.reys = 0
+                settings.stats.boxing = 0
+                settings.stats.zarplatas = 0
+                settings.stats.crates_detail = {}
+                sessionStats.money = 0
+                sessionStats.crates = 0
+                sessionStats.trips = 0
+                sessionStats.crates_detail = {}
+                save()
+                msg('Вся статистика полностью очищена!')
+            end
+            imgui.EndChild()
         end
 
-        imgui.Columns(2, '##hud_cols', false)
-        if imgui.Checkbox(u8'Секундомер рейса', ui_vremena) then
-            settings.cfg.vremena = ui_vremena[0]
-            save()
-        end
-        if imgui.Checkbox(u8'Текущее время', ui_realtime) then
-            settings.cfg.realtime = ui_realtime[0]
-            save()
-        end
-        if imgui.Checkbox(u8'Заработок ($)', ui_zarplata) then
-            settings.cfg.zarplata = ui_zarplata[0]
-            save()
-        end
-        if imgui.Checkbox(u8'Прогноз дохода в час ($/ч)', ui_zarplata_hour) then
-            settings.cfg.zarplata_hour = ui_zarplata_hour[0]
-            save()
-        end
-
-        imgui.NextColumn()
-
-        if imgui.Checkbox(u8'Счётчик ларцов', ui_larci) then
-            settings.cfg.larci = ui_larci[0]
-            save()
-        end
-        if imgui.Checkbox(u8'Количество рейсов', ui_reisi) then
-            settings.cfg.reisi = ui_reisi[0]
-            save()
-        end
-        if imgui.Checkbox(u8'Навигатор маршрута', ui_innavigator) then
-            settings.cfg.innavigator = ui_innavigator[0]
-            save()
-        end
-        if imgui.Checkbox(u8'Статус взвешивания', ui_invzvesh) then
-            settings.cfg.invzvesh = ui_invzvesh[0]
-            save()
-        end
-        imgui.Columns(1)
-
-        SectionHeader(icon('STOPWATCH') .. u8'Управление таймером и сброс')
-        local actionW = (imgui.GetContentRegionAvail().x - 24 * scale) / 4
-        local actionH = 34 * scale
-
-        if imgui.Button(timerRunning and (icon('PAUSE') .. u8'Пауза') or (icon('PLAY') .. u8'Старт'), imgui.ImVec2(actionW, actionH)) then
-            timerRunning = not timerRunning
-        end
-        imgui.SameLine()
-        if imgui.Button(icon('ROTATE_LEFT') .. u8'Таймер: 0', imgui.ImVec2(actionW, actionH)) then
-            elapsedSeconds[0] = 0
-            settings.cfg.time = 0
-            timerRunning = false
-            save()
-            msg('Секундомер обнулён.')
-        end
-        imgui.SameLine()
-        if imgui.Button(icon('BROOM') .. u8'Сброс сессии', imgui.ImVec2(actionW, actionH)) then
-            sessionStats.money = 0
-            sessionStats.crates = 0
-            sessionStats.trips = 0
-            sessionStats.crates_detail = {}
-            msg('Статистика текущей сессии обнулена!')
-        end
-        imgui.SameLine()
-        if imgui.Button(icon('TRASH_CAN') .. u8'Сброс всего', imgui.ImVec2(actionW, actionH)) then
-            settings.stats.reys = 0
-            settings.stats.boxing = 0
-            settings.stats.zarplatas = 0
-            settings.stats.crates_detail = {}
-            sessionStats.money = 0
-            sessionStats.crates = 0
-            sessionStats.trips = 0
-            sessionStats.crates_detail = {}
-            save()
-            msg('Вся статистика полностью очищена!')
-        end
-
-    -- ВКЛАДКА 2: БАЗА ДАННЫХ, АНАЛИТИКА ПО ДНЯМ НЕДЕЛИ И ЖУРНАЛ РЕЙСОВ
     elseif currentTab == 2 then
-        -- Расчёт средней прибыли за рейс и лучшего дня недели
+        imgui.BeginChild('##Tab2Content', imgui.ImVec2(0, 0), true)
         local totalTripsAll = settings.stats.reys or 0
         local totalMoneyAll = settings.stats.zarplatas or 0
         local avgPerTrip = (totalTripsAll > 0) and math.floor(totalMoneyAll / totalTripsAll) or 0
@@ -1310,26 +1443,27 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
             end
         end
 
-        SectionHeader(icon('CHART_COLUMN') .. u8'Аналитика и прибыль по дням недели')
+        CenterText(icon('CHART_COLUMN') .. u8'Аналитика и прибыль по дням недели ' .. icon('CHART_COLUMN'))
+        imgui.Separator()
+        imgui.Spacing()
 
         imgui.Columns(3, '##analytics_kpi', false)
-        imgui.TextColored(imgui.ImVec4(0.45, 0.85, 1.0, 1.0), u8'Средняя за 1 рейс:')
+        imgui.TextColored(imgui.ImVec4(0.45, 0.85, 1.0, 1.0), icon('SACK_DOLLAR') .. u8'Средняя за 1 рейс:')
         imgui.Text('$' .. separator(avgPerTrip))
         imgui.NextColumn()
-        imgui.TextColored(imgui.ImVec4(0.45, 0.95, 0.55, 1.0), u8'Самый прибыльный день:')
+        imgui.TextColored(imgui.ImVec4(0.45, 0.95, 0.55, 1.0), icon('CHART_LINE') .. u8'Лучший день недели:')
         if bestDayMoney > 0 then
             imgui.Text(u8(weekdayNames[bestDayIdx]) .. ' ($' .. separator(bestDayMoney) .. ')')
         else
             imgui.Text(u8'Нет данных')
         end
         imgui.NextColumn()
-        imgui.TextColored(imgui.ImVec4(1.0, 0.80, 0.35, 1.0), u8'Записей в базе логов:')
+        imgui.TextColored(imgui.ImVec4(1.0, 0.80, 0.35, 1.0), icon('BOOK') .. u8'Записей в базе логов:')
         imgui.Text(tostring(#historyDB.logs) .. u8(' шт.'))
         imgui.Columns(1)
 
         imgui.Spacing()
 
-        -- Таблица прибыли по дням недели (Пн - Вс)
         if imgui.BeginTable('##WeekdaysTable', 5, imgui.TableFlags.Borders + imgui.TableFlags.RowBg + imgui.TableFlags.SizingStretchSame) then
             imgui.TableSetupColumn(u8'День недели')
             imgui.TableSetupColumn(u8'Общая прибыль')
@@ -1371,7 +1505,6 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
 
         SectionHeader(icon('CLOCK_ROTATE_LEFT') .. u8'Журнал событий и завершённых рейсов')
 
-        -- Панель фильтров и очистки лога
         local fBtnW = 86 * scale
         local fBtnH = 28 * scale
         local filters = {
@@ -1403,6 +1536,7 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
             imgui.OpenPopup('##confirm_clear_db')
         end
 
+        imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
         if imgui.BeginPopupModal('##confirm_clear_db', nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoTitleBar) then
             CenterText(u8'Очистить всю историю логов и статистику по дням недели?')
             imgui.Spacing()
@@ -1426,8 +1560,7 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
 
         imgui.Spacing()
 
-        -- Прокручиваемая область логов с точным временем до секунды в начале каждого сообщения
-        imgui.BeginChild('##LogsScrollRegion', imgui.ImVec2(0, 155 * scale), true)
+        imgui.BeginChild('##LogsScrollRegion', imgui.ImVec2(0, 145 * scale), true)
         local searchQuery = ffi.string(logSearchBuf):lower()
         local shownCount = 0
 
@@ -1474,125 +1607,254 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
         end
 
         imgui.EndChild()
+        imgui.EndChild()
 
-    -- ВКЛАДКА 3: БЫСТРЫЕ КНОПКИ (ДЛЯ ТЕЛЕФОНА)
     elseif currentTab == 3 then
-        SectionHeader(icon('MOBILE_SCREEN') .. u8'Сенсорная панель быстрых команд')
+        imgui.BeginChild('##Tab3Buttons', imgui.ImVec2(0, 0), true)
+        CenterText(icon('MOBILE_SCREEN') .. u8'Сенсорная панель быстрых команд ' .. icon('MOBILE_SCREEN'))
+        imgui.Separator()
+        imgui.Spacing()
 
-        if imgui.Checkbox(u8'Показывать панель кнопок на экране', ui_helpbar) then
+        if imgui.Checkbox(u8'Показывать панель быстрых кнопок на экране', ui_helpbar) then
             settings.cfg.show_helpbar = ui_helpbar[0]
             HelpBarWin[0] = ui_helpbar[0]
             save()
         end
+        imgui.Separator()
         imgui.Spacing()
 
         imgui.Columns(2, '##btn_cols', false)
-        if imgui.Checkbox(u8'Кнопка [ Починка /repcar ]', ui_btn_pochinka) then
+        if imgui.Checkbox(icon('WRENCH') .. u8'Кнопка [ Починка /repcar ]', ui_btn_pochinka) then
             settings.knopa.pochinka = ui_btn_pochinka[0]
             save()
         end
-        if imgui.Checkbox(u8'Кнопка [ Заправка /fillcar ]', ui_btn_fillcar) then
+        imgui.Spacing()
+        if imgui.Checkbox(icon('GAS_PUMP') .. u8'Кнопка [ Заправка /fillcar ]', ui_btn_fillcar) then
             settings.knopa.fillcar = ui_btn_fillcar[0]
             save()
         end
-        if imgui.Checkbox(u8'Кнопка [ Ключи /key ]', ui_btn_key) then
+        imgui.Spacing()
+        if imgui.Checkbox(icon('KEY') .. u8'Кнопка [ Ключи /key ]', ui_btn_key) then
             settings.knopa.key = ui_btn_key[0]
             save()
         end
-        if imgui.Checkbox(u8'Кнопка [ Двери /lock ]', ui_btn_dveri) then
+        imgui.Spacing()
+        if imgui.Checkbox(icon('DOOR_OPEN') .. u8'Кнопка [ Двери /lock ]', ui_btn_dveri) then
             settings.knopa.dveri = ui_btn_dveri[0]
             save()
         end
 
         imgui.NextColumn()
 
-        if imgui.Checkbox(u8'Кнопка [ Режим /style ]', ui_btn_rejim) then
+        if imgui.Checkbox(icon('GAUGE_HIGH') .. u8'Кнопка [ Режим /style ]', ui_btn_rejim) then
             settings.knopa.rejim = ui_btn_rejim[0]
             save()
         end
-        if imgui.Checkbox(u8'Кнопка [ Домкрат /domkrat ]', ui_btn_domk) then
+        imgui.Spacing()
+        if imgui.Checkbox(icon('BLINDS_RAISED') .. u8'Кнопка [ Домкрат /domkrat ]', ui_btn_domk) then
             settings.knopa.domk = ui_btn_domk[0]
             save()
         end
-        if imgui.Checkbox(u8'Кнопка [ Фары /lights ]', ui_btn_lights) then
+        imgui.Spacing()
+        if imgui.Checkbox(icon('LIGHTBULB') .. u8'Кнопка [ Фары /lights ]', ui_btn_lights) then
             settings.knopa.lights = ui_btn_lights[0]
             save()
         end
-        if imgui.Checkbox(u8'Кнопка [ Круиз-контроль ]', ui_btn_cruise) then
+        imgui.Spacing()
+        if imgui.Checkbox(icon('GAUGE_HIGH') .. u8'Кнопка [ Круиз-контроль ]', ui_btn_cruise) then
             settings.knopa.cruise = ui_btn_cruise[0]
             save()
         end
         imgui.Columns(1)
+        imgui.EndChild()
 
-    -- ВКЛАДКА 4: АВТОМАТИЗАЦИЯ И ИНТЕРФЕЙС
     elseif currentTab == 4 then
-        SectionHeader(icon('BOLT') .. u8'Помощник в дороге')
+        imgui.BeginChild('##Tab4Auto', imgui.ImVec2(0, 0), true)
+        CenterText(icon('BOLT') .. u8'Автоматизация и помощник в дороге ' .. icon('BOLT'))
+        imgui.Separator()
+        imgui.Spacing()
 
         if imgui.Checkbox(u8'Авто-пропуск диалогов дальнобойщика', ui_skipdialogi) then
             settings.cfg.skipdialogi = ui_skipdialogi[0]
             save()
             msg('Авто-пропуск диалогов ' .. (ui_skipdialogi[0] and 'включён.' or 'выключен.'))
         end
-
+        imgui.Spacing()
         if imgui.Checkbox(u8'Авто-включение двигателя и фар при посадке', ui_auto_engine) then
             settings.cfg.auto_engine_lights = ui_auto_engine[0]
             save()
         end
 
-        imgui.PushItemWidth(220 * scale)
-        if imgui.SliderInt(u8'Лимит круиз-контроля (км/ч)', cruiseTargetSpeed, 40, 160) then
-            settings.cfg.cruise_speed = cruiseTargetSpeed[0]
-            save()
-        end
-        imgui.PopItemWidth()
+        imgui.Spacing()
+        imgui.Separator()
+        imgui.Spacing()
 
-        SectionHeader(icon('PALETTE') .. u8'Внешний вид и масштаб (Mobile UI)')
+        imgui.Text(icon('GAUGE_HIGH') .. u8'Адаптивный круиз-контроль по GPS (/dbcruise):')
+        imgui.TextDisabled(u8'Введите /dbcruise или нажмите кнопку "Круиз", затем поставьте метку на карте — авто само доедет по дорогам.')
 
-        if imgui.ColorEdit3(u8'Акцентный цвет (MoonMonet)', mmcolor, imgui.ColorEditFlags.NoInputs) then
-            local r, g, b = math.floor(mmcolor[0] * 255), math.floor(mmcolor[1] * 255), math.floor(mmcolor[2] * 255)
-            settings.theme.moonmonet = join_argb(0, r, g, b)
-            save()
-            apply_theme()
-        end
+        imgui.Spacing()
+        imgui.Separator()
+        imgui.Spacing()
 
-        imgui.PushItemWidth(220 * scale)
-        if imgui.SliderInt(u8'Непрозрачность окон (%)', ui_transparent, 40, 100) then
-            settings.cfg.transparent = ui_transparent[0]
-            save()
-            apply_theme()
-        end
-        if imgui.SliderFloat(u8'Масштаб интерфейса (DPI)', ui_dpi, 0.7, 2.5, '%.2f') then
-            settings.cfg.custom_dpi = tonumber(string.format('%.2f', ui_dpi[0]))
-            save()
-            apply_theme()
-        end
-        imgui.PopItemWidth()
-
-        if imgui.Button(icon('ARROWS_ROTATE') .. u8'Сбросить позиции окон на экране', imgui.ImVec2(260 * scale, 30 * scale)) then
+        if imgui.Button(icon('ARROWS_ROTATE') .. u8'Сбросить позиции окон инфобара и кнопок', imgui.ImVec2(310 * scale, 34 * scale)) then
             settings.windows_pos.infobar = { x = sizeX * 0.82, y = sizeY * 0.35 }
             settings.windows_pos.helpbar = { x = sizeX * 0.88, y = sizeY * 0.65 }
             save()
             msg('Позиции окон сброшены! Перезагрузите скрипт для применения.')
         end
+        imgui.EndChild()
 
-    -- ВКЛАДКА 5: ИНФОРМАЦИЯ И УПРАВЛЕНИЕ СКРИПТОМ
     elseif currentTab == 5 then
-        SectionHeader(icon('CIRCLE_INFO') .. u8'Информация о скрипте')
-        imgui.Text(icon('USER') .. u8'Авторы: KJ // Likuur')
-        imgui.Text(icon('CODE_BRANCH') .. u8'Версия: ' .. thisScript().version .. (IS_MOBILE and ' (MonetLoader Android)' or ' (MoonLoader PC)'))
-        imgui.Text(icon('TERMINAL') .. u8'Команды: /db — меню, /calc [пример] — калькулятор, /cc — круиз')
+        local infoBlockH = 138 * scale
+        if imgui.BeginChild('##AboutInfoBlock', imgui.ImVec2(0, infoBlockH), true) then
+            CenterText(icon('CIRCLE_INFO') .. u8'Дополнительная информация о хелпере ' .. icon('CIRCLE_INFO'))
+            imgui.Separator()
+            imgui.Spacing()
+            imgui.Text(icon('USER') .. u8'Разработчик хелпера: AxelDevv')
+            imgui.Separator()
+            imgui.Text(icon('CODE_BRANCH') .. u8'Версия хелпера: ' .. tostring(thisScript().version))
+            imgui.Separator()
+            imgui.Text(icon('TERMINAL') .. u8'Команды: /db — меню, /calc [пример] — калькулятор, /dbcruise — автопилот по метке')
+            imgui.Separator()
+            imgui.Text(icon('HEADSET') .. u8'Техническая поддержка:')
+            imgui.SameLine()
+            if imgui.SmallButton(u8'Telegram') then
+                openLink('https://t.me/Jake_S2')
+            end
+            imgui.SameLine()
+            imgui.Text('/')
+            imgui.SameLine()
+            if imgui.SmallButton(u8'BlastHack') then
+                openLink('https://www.blast.hk/threads/217684/')
+            end
+
+            imgui.EndChild()
+        end
+
         imgui.Spacing()
 
-        if imgui.SmallButton(icon('PAPER_PLANE') .. u8'Telegram тех.поддержки') then
-            openLink('https://t.me/Jake_S2')
-        end
-        imgui.SameLine()
-        if imgui.SmallButton(icon('GLOBE') .. u8'Тема на BlastHack') then
-            openLink('https://www.blast.hk/threads/217684/')
+        local uiBlockH = 152 * scale
+        if imgui.BeginChild('##AboutUiBlock', imgui.ImVec2(0, uiBlockH), true) then
+            CenterText(icon('PALETTE') .. u8'Настройки интерфейса ' .. icon('PALETTE'))
+            imgui.Separator()
+            imgui.Columns(4, '##ui_settings_cols', true)
+
+            CenterColumnText(icon('BRUSH') .. u8'Цвет')
+            if monet_ok then
+                local function update_moonmonet_color()
+                    local r, g, b = mmcolor[0] * 255, mmcolor[1] * 255, mmcolor[2] * 255
+                    local argb = join_argb(0, r, g, b)
+                    settings.theme.mode = 0
+                    ui_theme_mode[0] = 0
+                    settings.theme.moonmonet = argb
+                    settings.theme.message_color = argb
+                    msgcolor[0], msgcolor[1], msgcolor[2] = color_to_float3(argb)
+                    apply_theme()
+                    save()
+                end
+                if imgui.RadioButtonIntPtr(u8' Custom', ui_theme_mode, 0) then
+                    update_moonmonet_color()
+                end
+                imgui.SameLine()
+                if imgui.ColorEdit3('##mm_color_picker', mmcolor, imgui.ColorEditFlags.NoInputs) then
+                    if ui_theme_mode[0] == 0 then
+                        update_moonmonet_color()
+                    end
+                end
+            else
+                if imgui.RadioButtonIntPtr(u8' Custom', ui_theme_mode, 0) then
+                    ui_theme_mode[0] = settings.theme.mode
+                    msg('Установите библиотеку MoonMonet!')
+                end
+            end
+            if imgui.RadioButtonIntPtr(u8' Dark Theme', ui_theme_mode, 1) then
+                settings.theme.mode = 1
+                save()
+                apply_dark_theme()
+            end
+            if imgui.RadioButtonIntPtr(u8' White Theme', ui_theme_mode, 2) then
+                settings.theme.mode = 2
+                save()
+                apply_white_theme()
+            end
+
+            imgui.NextColumn()
+
+            CenterColumnText(icon('DROPLET') .. u8'Прозрачность')
+            imgui.PushItemWidth(imgui.GetColumnWidth() - 14 * scale)
+            imgui.SliderInt('##slider_transparent', ui_transparent, 20, 100, '%d%%')
+            imgui.PopItemWidth()
+            if settings.cfg.transparent ~= ui_transparent[0] then
+                if CenterColumnSmallButton(icon('CIRCLE_ARROW_RIGHT') .. u8'Применить ' .. icon('CIRCLE_ARROW_LEFT') .. '##apply_alpha') then
+                    settings.cfg.transparent = ui_transparent[0]
+                    save()
+                    apply_theme()
+                end
+            end
+
+            imgui.NextColumn()
+
+            CenterColumnText(icon('MESSAGE') .. u8'Цвет сообщений')
+            if ui_theme_mode[0] == 0 then
+                CenterColumnText(u8'Дублирование Custom')
+                CenterColumnText(u8'Менять в Dark/White')
+            else
+                imgui.SetCursorPosX(imgui.GetColumnOffset() + (imgui.GetColumnWidth() - 24 * scale) * 0.5)
+                if imgui.ColorEdit3('##msg_color_picker', msgcolor, imgui.ColorEditFlags.NoInputs) then
+                    local r, g, b = msgcolor[0] * 255, msgcolor[1] * 255, msgcolor[2] * 255
+                    local argb = join_argb(0, r, g, b)
+                    settings.theme.message_color = argb
+                    syncChatColorFromArgb(argb)
+                    save()
+                end
+            end
+
+            imgui.NextColumn()
+
+            CenterColumnText(icon('MAXIMIZE') .. u8'Размер')
+            imgui.PushItemWidth(imgui.GetColumnWidth() - 14 * scale)
+            imgui.SliderFloat('##slider_dpi', ui_dpi, 0.5, 2.5, '%.3f')
+            imgui.PopItemWidth()
+            if settings.cfg.custom_dpi ~= tonumber(string.format('%.3f', ui_dpi[0])) then
+                if CenterColumnSmallButton(icon('CIRCLE_ARROW_RIGHT') .. u8'Применить ' .. icon('CIRCLE_ARROW_LEFT') .. '##apply_dpi') then
+                    imgui.OpenPopup(icon('TRIANGLE_EXCLAMATION') .. u8'Предупреждение##change_size')
+                end
+            end
+
+            imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
+            if imgui.BeginPopupModal(icon('TRIANGLE_EXCLAMATION') .. u8'Предупреждение##change_size', nil, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar + imgui.WindowFlags.AlwaysAutoResize) then
+                CenterText(u8'Вы действительно хотите изменить размер интерфейса хелпера?')
+                CenterText(u8('Текущий размер: ') .. tostring(settings.cfg.custom_dpi) .. u8(', выбранный новый: ') .. string.format('%.3f', ui_dpi[0]))
+                local size_text = (settings.cfg.custom_dpi < ui_dpi[0]) and 'большой' or 'мелкий'
+                imgui.TextColored(imgui.ImVec4(1, 0.3, 0.3, 1), u8('Если интерфейс станет слишком ') .. u8(size_text) .. u8(', используйте /fixsize'))
+                imgui.Separator()
+                if imgui.Button(icon('CIRCLE_XMARK') .. u8'Отмена##change_size', imgui.ImVec2(170 * scale, 28 * scale)) then
+                    ui_dpi[0] = settings.cfg.custom_dpi
+                    imgui.CloseCurrentPopup()
+                end
+                imgui.SameLine()
+                if imgui.Button(icon('CIRCLE_ARROW_RIGHT') .. u8'Да, изменить##change_size', imgui.ImVec2(170 * scale, 28 * scale)) then
+                    local new_dpi = tonumber(string.format('%.3f', ui_dpi[0]))
+                    settings.cfg.custom_dpi = new_dpi
+                    save()
+                    msg('Размер интерфейса изменён! Перезагрузка скрипта...')
+                    reload_script = true
+                    imgui.CloseCurrentPopup()
+                    lua_thread.create(function()
+                        wait(200)
+                        thisScript():reload()
+                    end)
+                end
+                imgui.EndPopup()
+            end
+
+            imgui.Columns(1)
+            imgui.EndChild()
         end
 
-        SectionHeader(icon('POWER_OFF') .. u8'Управление скриптом')
-        local sysW = (imgui.GetContentRegionAvail().x - 16 * scale) / 3
+        imgui.Spacing()
+
+        local sysW = (imgui.GetContentRegionAvail().x - 14 * scale) / 3
         local sysH = 34 * scale
 
         if imgui.Button(icon('ROTATE_RIGHT') .. u8'Перезагрузить', imgui.ImVec2(sysW, sysH)) then
@@ -1600,15 +1862,16 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
             thisScript():reload()
         end
         imgui.SameLine()
-        if imgui.Button(icon('CLOUD_ARROW_DOWN') .. u8'Обновления', imgui.ImVec2(sysW, sysH)) then
+        if imgui.Button(icon('CLOUD_ARROW_DOWN') .. u8'Проверить обновления', imgui.ImVec2(sysW, sysH)) then
             msg('Проверка обновлений...')
             check_update()
         end
         imgui.SameLine()
-        if imgui.Button(icon('POWER_OFF') .. u8'Выключить', imgui.ImVec2(sysW, sysH)) then
+        if imgui.Button(icon('POWER_OFF') .. u8'Отключить хелпер', imgui.ImVec2(sysW, sysH)) then
             imgui.OpenPopup('##confirm_unload')
         end
 
+        imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
         if imgui.BeginPopupModal('##confirm_unload', nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoTitleBar) then
             CenterText(u8'Вы действительно хотите выгрузить Truck Helper?')
             imgui.Spacing()
@@ -1625,11 +1888,9 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
         end
     end
 
-    imgui.EndChild()
     imgui.End()
 end)
 
----------------------------------------------- [Окно 4: Оповещение об обновлении] ----------------------------------------------
 imgui.OnFrame(function() return FoundUpdateWin[0] end, function()
     local scale = settings.cfg.custom_dpi or 1.0
     imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
@@ -1650,28 +1911,100 @@ imgui.OnFrame(function() return FoundUpdateWin[0] end, function()
     imgui.End()
 end)
 
----------------------------------------------- [Круиз-контроль и авто-запуск] ----------------------------------------------
-function toggleCruise()
-    if not isCharInAnyCar(PLAYER_PED) then
-        msg('Вы должны находиться за рулём транспорта!')
-        return
-    end
-    local car = storeCarCharIsInNoSave(PLAYER_PED)
-    if getDriverOfCar(car) ~= PLAYER_PED then
-        msg('Вы не водитель этого транспорта!')
-        return
-    end
-    cruiseActive = not cruiseActive
-    if cruiseActive then
-        setCarCruiseSpeed(car, cruiseTargetSpeed[0] / 3.6)
-        msg('Круиз-контроль включён (' .. themeCache.hex .. cruiseTargetSpeed[0] .. ' км/ч{FFFFFF}).')
-    else
+local function isValidBlip(ok, x, y)
+    if not ok or not x or not y then return false end
+    if math.abs(x) < 1.0 and math.abs(y) < 1.0 then return false end
+    return true
+end
+
+local function stopCruiseControl()
+    CruiseControl.active = false
+    CruiseControl.wait_point = false
+    clearCharTasks(PLAYER_PED)
+    if isCharInAnyCar(PLAYER_PED) then
+        local car = storeCarCharIsInNoSave(PLAYER_PED)
         setCarCruiseSpeed(car, 0.0)
-        msg('Круиз-контроль выключен.')
+        taskWarpCharIntoCarAsDriver(PLAYER_PED, car)
     end
 end
 
----------------------------------------------- [Главный цикл] ----------------------------------------------
+local function applyMobileAutoDrive(car, tx, ty, tz)
+    setCarEngineOn(car, true)
+    taskCarDriveToCoord(PLAYER_PED, car, tx, ty, tz, 28.0, 2, 0, 7)
+
+    if IS_MOBILE then
+        local cx, cy, cz = getCarCoordinates(car)
+        local dx, dy = tx - cx, ty - cy
+        local dist = math.sqrt(dx * dx + dy * dy)
+        if dist > 3.0 then
+            local targetHeading = math.deg(math.atan2(-dx, dy)) % 360
+            local currentHeading = getCarHeading(car) % 360
+            local diff = ((targetHeading - currentHeading + 540) % 360) - 180
+
+            setGameKeyState(16, 255) -- W / Газ (наземный транспорт)
+            if diff > 12.0 then
+                setGameKeyState(0, -128) -- Поворот влево
+            elseif diff < -12.0 then
+                setGameKeyState(0, 128)  -- Поворот вправо
+            else
+                setGameKeyState(0, 0)
+            end
+        end
+    end
+end
+
+local function startCruiseToPoint(bx, by, bz)
+    CruiseControl.point = { x = bx, y = by, z = bz or 0 }
+    CruiseControl.wait_point = false
+    msg('Координаты места назначения успешно получены!')
+    lua_thread.create(function()
+        while isGamePaused() or isPauseMenuActive() do wait(100) end
+        sampSendChat('/me включает в своём тс адаптивный CRUISE CONTROL и настраивает GPS навигатор')
+        wait(2500)
+        if not isCharInAnyCar(PLAYER_PED) then return end
+        sampSendChat('/do На экране загорается надпись "GPS маршрут успешно проложен, можно ехать".')
+        CruiseControl.active = true
+        wait(2500)
+        if CruiseControl.active then
+            sampSendChat('/do Водитель держит руки на руле, CRUISE CONTROL поддерживает скорость тс.')
+        end
+    end)
+end
+
+function toggleCruise()
+    if CruiseControl.active or CruiseControl.wait_point then
+        stopCruiseControl()
+        msg('Режим "CRUISE CONTROL" отключен!')
+        return
+    end
+
+    if not isCharInAnyCar(PLAYER_PED) then
+        msg('Вы должны находиться в транспортном средстве!')
+        return
+    end
+
+    local car = storeCarCharIsInNoSave(PLAYER_PED)
+    if not isCarEngineOn(car) then
+        msg('Заведите двигатель вашего транспортного средства!')
+        return
+    end
+
+    if getDriverOfCar(car) ~= PLAYER_PED then
+        msg('Вы должны быть водителем транспортного средства!')
+        return
+    end
+
+    local okBlip, bx, by, bz = getTargetBlipCoordinates()
+    if isValidBlip(okBlip, bx, by) then
+        startCruiseToPoint(bx, by, bz)
+        return
+    end
+
+    CruiseControl.point = { x = 0, y = 0, z = 0 }
+    CruiseControl.wait_point = true
+    msg('Откройте карту и поставьте метку, куда нужно доехать.')
+end
+
 function main()
     if not isSampfuncsLoaded() or not isSampLoaded() then return end
     while not isSampAvailable() do wait(100) end
@@ -1681,13 +2014,20 @@ function main()
         MainMenu[0] = not MainMenu[0]
     end)
 
-    sampRegisterChatCommand('cc', function(arg)
-        local spd = tonumber(arg)
-        if spd and spd >= 20 and spd <= 200 then
-            cruiseTargetSpeed[0] = spd
-            settings.cfg.cruise_speed = spd
-            save()
-        end
+    sampRegisterChatCommand('fixsize', function()
+        settings.cfg.custom_dpi = calcDefaultDpi()
+        settings.cfg.autofind_dpi = true
+        ui_dpi[0] = settings.cfg.custom_dpi
+        save()
+        msg('Размер интерфейса сброшен до стандартного! Перезагрузка...')
+        reload_script = true
+        lua_thread.create(function()
+            wait(200)
+            thisScript():reload()
+        end)
+    end)
+
+    sampRegisterChatCommand('dbcruise', function()
         toggleCruise()
     end)
 
@@ -1703,7 +2043,6 @@ function main()
         end
     end)
 
-    -- Таймер рейса (сохраняет раз в 15 секунд)
     lua_thread.create(function()
         while true do
             wait(1000)
@@ -1718,11 +2057,10 @@ function main()
         end
     end)
 
-    -- Фоновый контроль транспорта
     local wasInCar = false
     lua_thread.create(function()
         while true do
-            wait(250)
+            wait(100)
             local inCar = isCharInAnyCar(PLAYER_PED)
             if inCar then
                 local car = storeCarCharIsInNoSave(PLAYER_PED)
@@ -1735,21 +2073,32 @@ function main()
                         wait(300)
                         sampSendChat('/lights')
                     end
-                    if cruiseActive then
-                        if not isCarEngineOn(car) then
-                            cruiseActive = false
-                            msg('Круиз-контроль отключён: двигатель заглушен.')
-                        else
-                            setCarCruiseSpeed(car, cruiseTargetSpeed[0] / 3.6)
-                        end
-                    end
-                end
-            else
-                if cruiseActive then
-                    cruiseActive = false
                 end
             end
             wasInCar = inCar
+
+            if CruiseControl.wait_point then
+                local okBlip, bx, by, bz = getTargetBlipCoordinates()
+                if isValidBlip(okBlip, bx, by) then
+                    startCruiseToPoint(bx, by, bz)
+                end
+            end
+
+            if CruiseControl.active then
+                if not isCharInAnyCar(PLAYER_PED) then
+                    msg('Вы должны находиться в транспортном средстве!')
+                    stopCruiseControl()
+                elseif not isCarEngineOn(storeCarCharIsInNoSave(PLAYER_PED)) then
+                    msg('Двигатель вашего транспортного средства заглох!')
+                    stopCruiseControl()
+                elseif locateCharInCar2d(PLAYER_PED, CruiseControl.point.x, CruiseControl.point.y, 15, 15, false) then
+                    sampSendChat('/me приехав к пункту назначения отключает в тс адаптивный CRUISE CONTROL')
+                    stopCruiseControl()
+                else
+                    local car = storeCarCharIsInNoSave(PLAYER_PED)
+                    applyMobileAutoDrive(car, CruiseControl.point.x, CruiseControl.point.y, CruiseControl.point.z)
+                end
+            end
         end
     end)
 

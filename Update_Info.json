@@ -1,5 +1,5 @@
 {
-  "current_version": "3.2",
+  "current_version": "3.3",
   "update_url": "https://github.com/AxelDevv/Arizona-Scripts/raw/refs/heads/main/Truck%20Helper.lua",
-  "update_info": "Оптимизация хелпера, исправление различных багов. "
+  "update_info": "- Новый дизайн меню\n- Светлая и тёмная темы\n- Настройка прозрачности и масштаба\n- База данных и логи рейсов\n- Круиз-контроль (/dbcruise)\n- Оптимизация скрипта и исправление багов"
 }
