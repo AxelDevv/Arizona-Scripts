@@ -1,1156 +1,1771 @@
 script_name("Truck Helper")
-script_author(" KJ // AxelDevv")
-script_version("2.8")
------------------ [Библиотеки] ---------------------------
-local sampev = require("samp.events")
-local imgui = require 'mimgui'
-local encoding = require 'encoding'
+script_author("AxelDevv")
+script_version("3.2")
+
+---------------------------------------------- [Р‘РёР±Р»РёРѕС‚РµРєРё] ----------------------------------------------
+require('lib.moonloader')
+local encoding = require('encoding')
 encoding.default = 'CP1251'
 local u8 = encoding.UTF8
+
+local ffi = require('ffi')
+local imgui = require('mimgui')
 local new = imgui.new
-require 'lib.moonloader'
-local ffi = require 'ffi'
-local inicfg = require 'inicfg'
-local fa = require('fAwesome6_solid')
+local sampev = require('samp.events')
+
+local fa_ok, fa = pcall(require, 'fAwesome6_solid')
+if not fa_ok then
+    fa_ok, fa = pcall(require, 'fAwesome6')
+end
+
+local monet_ok, monet = pcall(require, 'MoonMonet')
+local dkjson_ok, dkjson = pcall(require, 'dkjson')
+local effil_ok, effil = pcall(require, 'effil')
+local arz_ok, arz = pcall(require, 'android.arizona')
+
+local IS_MOBILE = (MONET_VERSION ~= nil)
 local sizeX, sizeY = getScreenResolution()
-local lfs = require("lfs")
+local DPI = IS_MOBILE and (MONET_DPI_SCALE or 1.0) or 1.0
 
-local tab = 0
-local OilMenu = new.bool(false)
-local WinState = new.bool(false)
-local WinState2 = new.bool(false)
-local found_update = imgui.new.bool()
-local weight = 'не пройдено'
-local direct = 'Неизвестно'
+---------------------------------------------- [РќР°СЃС‚СЂРѕР№РєРё Рё Р±Р°Р·Р° РґР°РЅРЅС‹С… (TruckHelperDB)] ----------------------------------------------
+local workDir = getWorkingDirectory():gsub('\\', '/')
+local configDir = workDir .. '/Truck Helper'
+local dbDir = configDir .. '/TruckHelperDB'
+local pathSettings = configDir .. '/settings.json'
+local pathWeekdays = dbDir .. '/TruckHelper_db_weekdays.json'
+local pathLogs = dbDir .. '/TruckHelper_db_logs.json'
+local pathTrips = dbDir .. '/TruckHelper_db_trips.json'
+local pathCrates = dbDir .. '/TruckHelper_db_crates.json'
+local pathHelper = workDir .. '/Truck Helper.lua'
 
-local configDirectory = getWorkingDirectory():gsub('\\','/') .. "/Truck Helper"
-local path_settings = configDirectory .. "/settings.json"
-local path_helper = getWorkingDirectory():gsub('\\','/') .. "/Truck Helper.lua"
-local settings = {}
+local weekdayNames = {
+    [1] = 'РџРѕРЅРµРґРµР»СЊРЅРёРє',
+    [2] = 'Р’С‚РѕСЂРЅРёРє',
+    [3] = 'РЎСЂРµРґР°',
+    [4] = 'Р§РµС‚РІРµСЂРі',
+    [5] = 'РџСЏС‚РЅРёС†Р°',
+    [6] = 'РЎСѓР±Р±РѕС‚Р°',
+    [7] = 'Р’РѕСЃРєСЂРµСЃРµРЅСЊРµ'
+}
+
+local weekdayShort = {
+    [1] = 'РџРЅ',
+    [2] = 'Р’С‚',
+    [3] = 'РЎСЂ',
+    [4] = 'Р§С‚',
+    [5] = 'РџС‚',
+    [6] = 'РЎР±',
+    [7] = 'Р’СЃ'
+}
+
+local function getRuWeekdayIndex(ts)
+    local w = tonumber(os.date('%w', ts)) or 0 -- 0 = Sunday, 1 = Monday ... 6 = Saturday
+    return (w == 0) and 7 or w
+end
+
 local default_settings = {
-    cfg ={
+    cfg = {
         time = 0,
         vremena = true,
         innavigator = true,
-        salarybox = true,
         skipdialogi = true,
         invzvesh = true,
         zarplata = true,
+        zarplata_hour = true,
         larci = true,
         reisi = true,
         realtime = true,
-        custom_dpi = 1.0,
+        show_infobar = true,
+        show_helpbar = true,
+        show_session_only = false,
+        auto_engine_lights = false,
+        cruise_speed = 90,
+        custom_dpi = DPI,
         autofind_dpi = false,
+        transparent = 85
     },
     stats = {
- boxing = 0,
- boxingsalary = 0,
- zarplatas = 0,
- reys = 0,
+        boxing = 0,
+        zarplatas = 0,
+        reys = 0,
+        crates_detail = {}
     },
-    	general = {
-        moonmonet_theme_enable = true,
-		moonmonet_theme_color = 40703,
-    },
-          theme = {
-        moonmonet_theme_enable = false
+    theme = {
+        moonmonet = 61951
     },
     knopa = {
-        pochinka = true,   
-        fillcar = true,   
-        dveri = true,   
+        pochinka = true,
+        fillcar = true,
+        dveri = true,
         key = true,
         rejim = true,
-		domk  = true,
+        domk = true,
+        lights = true,
+        cruise = true
+    },
+    windows_pos = {
+        infobar = { x = sizeX * 0.82, y = sizeY * 0.35 },
+        helpbar = { x = sizeX * 0.88, y = sizeY * 0.65 },
+        mainmenu = { x = sizeX * 0.50, y = sizeY * 0.50 }
     }
 }
-function load_settings()
-    if not doesDirectoryExist(configDirectory) then
-        createDirectory(configDirectory)
+
+
+local default_weekdays_db = {
+    ['1'] = { money = 0, trips = 0, crates = 0 },
+    ['2'] = { money = 0, trips = 0, crates = 0 },
+    ['3'] = { money = 0, trips = 0, crates = 0 },
+    ['4'] = { money = 0, trips = 0, crates = 0 },
+    ['5'] = { money = 0, trips = 0, crates = 0 },
+    ['6'] = { money = 0, trips = 0, crates = 0 },
+    ['7'] = { money = 0, trips = 0, crates = 0 }
+}
+
+local settings = {}
+local historyDB = {
+    logs = {},
+    weekdays = {}
+}
+local tripsDB = {}
+local cratesDB = {}
+
+local function ensureDbFolder()
+    if not doesDirectoryExist(configDir) then
+        createDirectory(configDir)
     end
-    if not doesFileExist(path_settings) then
-        settings = default_settings
-		print('Файл с настройками не найден, использую стандартные настройки!')
-    else
-        local file = io.open(path_settings, 'r')
-        if file then
-            local contents = file:read('*a')
-            file:close()
-			if #contents == 0 then
-				settings = default_settings
-				print(' Не удалось открыть файл с настройками, использую стандартные настройки!')
-			else
-				local result, loaded = pcall(decodeJson, contents)
-				if result then
-					settings = loaded
-					for category, _ in pairs(default_settings) do
-						if settings[category] == nil then
-							settings[category] = {}
-						end
-						for key, value in pairs(default_settings[category]) do
-							if settings[category][key] == nil then
-								settings[category][key] = value
-							end
-						end
-					end
-					print('Настройки успешно загружены!')
-				else
-					print('Не удалось открыть файл с настройками, использую стандартные настройки!')
-				end
-			end
-        else
-            settings = default_settings
-			print('Не удалось открыть файл с настройками, использую стандартные настройки!')
-        end
+    if not doesDirectoryExist(dbDir) then
+        createDirectory(dbDir)
     end
 end
-function save()
-    local file, errstr = io.open(path_settings, 'w')
-    if file then
-        local result, encoded = pcall(encodeJson, settings)
-        file:write(result and encoded or "")
-        file:close()
-		print(' Настройки сохранены!')
-        return result
+
+local function safeEncodeJson(tbl)
+    if dkjson_ok then
+        local ok, res = pcall(dkjson.encode, tbl, { indent = true })
+        if ok and res then return res end
+    end
+    local ok, res = pcall(encodeJson, tbl)
+    return ok and res or nil
+end
+
+local function writeJsonDb(filePath, dataTbl)
+    ensureDbFolder()
+    local encoded = safeEncodeJson(dataTbl)
+    if not encoded then return false end
+    local f, err = io.open(filePath, 'w')
+    if f then
+        f:write(encoded)
+        f:close()
+        return true
     else
-        print('Не удалось сохранить настройки хелпера, ошибка: ', errstr)
+        print('[Truck Helper] РћС€РёР±РєР° Р·Р°РїРёСЃРё Р‘Р” (' .. tostring(filePath) .. '): ' .. tostring(err))
         return false
     end
 end
-load_settings()
---------------------------------------------------------------------
-local pochinka = imgui.new.bool(settings.knopa.pochinka or false)	
-local realtime = imgui.new.bool(settings.cfg.realtime or false)	
-local fillcar = imgui.new.bool(settings.knopa.fillcar or false)
-local dveri = imgui.new.bool(settings.knopa.dveri or false)	
-local key = imgui.new.bool(settings.knopa.key or false)
-local rejim = imgui.new.bool(settings.knopa.rejim or false)
-local domk = imgui.new.bool(settings.knopa.domk or false)
-local skipdialogi = imgui.new.bool(settings.cfg.skipdialogi or false)
-local vremena = imgui.new.bool(settings.cfg.vremena or false)
-local invzvesh = imgui.new.bool(settings.cfg.invzvesh or false)
-local innavigator = imgui.new.bool(settings.cfg.innavigator or false)
-local zarplata = imgui.new.bool(settings.cfg.zarplata or false)
-local larci = imgui.new.bool(settings.cfg.larci or false)
-local reisi = imgui.new.bool(settings.cfg.reisi or false)
-local infobarik = imgui.new.bool(false)
-local timeStatus = false
-time = new.int(settings.cfg.time)
 
-local theme = imgui.new.int(0)
-slider_dpi = imgui.new.float(tonumber(settings.cfg.custom_dpi) or 1)
-
-function check_update()
-	
-	print('Начинаю проверку на наличие обновлений...')
-	local path = configDirectory .. "/Update_Info.json"
-	os.remove(path)
-	local url = 'https://github.com/AxelDevv/Arizona-Scripts/raw/refs/heads/main/Update_Info.json'
-	if isMonetLoader() then
-		downloadToFile(url, path, function(type, pos, total_size)
-			if type == "finished" then
-				local updateInfo = readJsonFile(path)
-				if updateInfo then
-					local uVer = updateInfo.current_version
-					local uUrl = updateInfo.update_url
-					local uText = updateInfo.update_info
-					print("Текущая установленная версия:", thisScript().version)
-					print("Текущая версия в облаке:", uVer)
-					if thisScript().version ~= uVer then
-						print('Доступно обновление!')						
-						need_update_helper = true
-						updateUrl = uUrl
-						updateVer = uVer
-						updateInfoText = uText
-						found_update[0] = true
-					else
-						print('Обновление не нужно!')					
-					end
-				end
-			end
-		end)
-	else
-		downloadUrlToFile(url, path, function(id, status)
-			if status == 6 then -- ENDDOWNLOADDATA
-				local updateInfo = readJsonFile(path)
-				if updateInfo then
-					local uVer = updateInfo.current_version
-					local uUrl = updateInfo.update_url
-					local uText = updateInfo.update_info
-					print("Текущая установленная версия:", thisScript().version)
-					print("Текущая версия в облаке:", uVer)
-					if thisScript().version ~= uVer then
-						print('Доступно обновление!')											
-						need_update_helper = true
-						updateUrl = uUrl
-						updateVer = uVer
-						updateInfoText = uText
-						found_update[0] = true
-					else
-						print('Обновление не нужно!')
-						
-					end
-				end
-			end
-		end)
-	end
-	function readJsonFile(filePath)
-		if not doesFileExist(filePath) then
-			print("Ошибка: Файл " .. filePath .. " не существует")
-			return nil
-		end
-		local file = io.open(filePath, "r")
-		local content = file:read("*a")
-		file:close()
-		local jsonData = decodeJson(content)
-		if not jsonData then
-			print("Ошибка: Неверный формат JSON в файле " .. filePath)
-			return nil
-		end
-		return jsonData
-	end
-end
-function downloadToFile(url, path, callback, progressInterval)
-	callback = callback or function() end
-	progressInterval = progressInterval or 0.1
-
-	local effil = require("effil")
-	local progressChannel = effil.channel(0)
-
-	local runner = effil.thread(function(url, path)
-	local http = require("socket.http")
-	local ltn = require("ltn12")
-
-	local r, c, h = http.request({
-		method = "HEAD",
-		url = url,
-	})
-
-	if c ~= 200 then
-		return false, c
-	end
-	local total_size = h["content-length"]
-
-	local f = io.open(path, "wb")
-	if not f then
-		return false, "failed to open file"
-	end
-	local success, res, status_code = pcall(http.request, {
-		method = "GET",
-		url = url,
-		sink = function(chunk, err)
-		local clock = os.clock()
-		if chunk and not lastProgress or (clock - lastProgress) >= progressInterval then
-			progressChannel:push("downloading", f:seek("end"), total_size)
-			lastProgress = os.clock()
-		elseif err then
-			progressChannel:push("error", err)
-		end
-
-		return ltn.sink.file(f)(chunk, err)
-		end,
-	})
-
-	if not success then
-		return false, res
-	end
-
-	if not res then
-		return false, status_code
-	end
-
-	return true, total_size
-	end)
-	local thread = runner(url, path)
-
-	local function checkStatus()
-	local tstatus = thread:status()
-	if tstatus == "failed" or tstatus == "completed" then
-		local result, value = thread:get()
-
-		if result then
-		callback("finished", value)
-		else
-		callback("error", value)
-		end
-
-		return true
-	end
-	end
-
-	lua_thread.create(function()
-	if checkStatus() then
-		return
-	end
-
-	while thread:status() == "running" do
-		if progressChannel:size() > 0 then
-		local type, pos, total_size = progressChannel:pop()
-		callback(type, pos, total_size)
-		end
-		wait(0)
-	end
-
-	checkStatus()
-	end)
-end
-function downloadFileFromUrlToPath(url, path)
-	print('Начинаю скачивание файла в ' .. path)
-	if isMonetLoader() then
-		downloadToFile(url, path, function(type, pos, total_size)
-			if type == "downloading" then
-				--print(("Скачивание %d/%d"):format(pos, total_size))
-			elseif type == "finished" then
-				if download_helper then			
-					reload_script = true
-					thisScript():reload()			
-					end
-			end
-		end)
-	end
-end
-					
-
--------------------------------------------- MoonMonet ----------------------------------------------------
-
-local monet_no_errors, moon_monet = pcall(require, 'MoonMonet') -- безопасно подключаем библиотеку
-
-local message_color = 0x009EFF
-local message_color_hex = '{009EFF}'
-
-if settings.general.moonmonet_theme_enable and monet_no_errors then
-	function rgbToHex(rgb)
-		local r = bit.band(bit.rshift(rgb, 16), 0xFF)
-		local g = bit.band(bit.rshift(rgb, 8), 0xFF)
-		local b = bit.band(rgb, 0xFF)
-		local hex = string.format("%02X%02X%02X", r, g, b)
-		return hex
-	end
-	message_color = settings.general.moonmonet_theme_color
-	message_color_hex = '{' ..  rgbToHex(settings.general.moonmonet_theme_color) .. '}'
-   
-	theme[0] = 1
-else
-	theme[0] = 0
+local function readJsonDb(filePath)
+    if not doesFileExist(filePath) then return nil end
+    local f = io.open(filePath, 'r')
+    if not f then return nil end
+    local raw = f:read('*a')
+    f:close()
+    local ok, parsed = pcall(decodeJson, raw)
+    return (ok and type(parsed) == 'table') and parsed or nil
 end
 
-local tmp = imgui.ColorConvertU32ToFloat4(settings.general.moonmonet_theme_color)
-local mmcolor = imgui.new.float[3](tmp.z, tmp.y, tmp.x)
-
-
-function separator(number)
-    local formatted = tostring(number):reverse():gsub("%d%d%d", "%1 "):reverse()
-    return formatted
-end
-
-function imgui.Ques(text)
-    imgui.SameLine()
-    imgui.TextDisabled("(?)")
-    if imgui.IsItemHovered() then
-        imgui.BeginTooltip()
-        imgui.TextUnformatted(u8(text))
-        imgui.EndTooltip()
-    end
-end
-
-local infobarik2 = imgui.new.bool(false)
-	
-  
-  
-imgui.OnFrame(function() return WinState2[0] end, function(player)
-    imgui.SetNextWindowPos(imgui.ImVec2(1000,600), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
-    
-    imgui.Begin('##2Window', WinState2, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoBackground) 
-    
-        if settings.knopa.pochinka then
-            if imgui.Button(fa.WRENCH .. u8' Починть') then 
-                sampSendChat('/repcar')
+local function mergeDefaults(def, target)
+    local changed = false
+    for k, v in pairs(def) do
+        if type(v) == 'table' then
+            if type(target[k]) ~= 'table' then
+                target[k] = {}
+                changed = true
             end
-        end
-        
-        if settings.knopa.fillcar then
-            if imgui.Button(fa.GAS_PUMP .. u8' Заправить') then 
-                sampSendChat('/fillcar')
+            if mergeDefaults(v, target[k]) then
+                changed = true
             end
-        end
-
-        if settings.knopa.key then
-            if imgui.Button(fa.KEY .. u8' Ключи') then 
-                sampSendChat('/key')
-            end
-        end
-       
-        if settings.knopa.dveri then
-            if imgui.Button(fa.DOOR_OPEN .. u8' Двери') then 
-                sampSendChat('/lock')
-            end
-        end
-         
-         if settings.knopa.rejim then
-            if imgui.Button(u8' Режим') then 
-                sampSendChat('/style')
-            end
-        end
-        
-         if settings .knopa.domk then
-            if imgui.Button(u8' Домкрат') then 
-                sampSendChat('/domkrat')
-            end
-        end
-                
-    imgui.End()
-end)
-
-imgui.OnFrame(function() return WinState[0] end, function(player)
-    imgui.SetNextWindowPos(imgui.ImVec2(1000,500), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
-    imgui.Begin('##Window', WinState, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.AlwaysAutoResize)
-    
-        if settings.cfg.vremena then
-            imgui.CenterText(get_clock(time[0]))
-        end
-        
-        if settings.cfg.realtime then
-  imgui.Text(fa.CLOCK .. u8(' Текущее время: ') .. u8(get_time()))  
-  end
-        
-        if settings.cfg.zarplata then
-            imgui.Text(fa.MONEY_CHECK_DOLLAR .. u8' Зарплата: ' ..separator(settings.stats.zarplatas).. '$')
-        end 
-        
-        if settings.cfg.larci then
-            imgui.Text(fa.BOX .. u8' Ларцов: ' ..settings.stats.boxing.. 'шт') 
-        end
-                   
-        if settings.cfg.reisi then
-            imgui.Text(fa.ROAD .. u8' Рейсов: ' ..settings.stats.reys) 
-        end
-        
-        if settings.cfg.innavigator then
-        imgui.Text(fa.ROAD .. u8' Навигатор: '..u8(direct))
-        end
-        
-        if settings.cfg.invzvesh then
-        imgui.Text(fa.TRUCK_RAMP_BOX .. u8' Взвешивание: '..u8(weight))
-        end
-    imgui.End()
-end)
-
-
-local navigator = {
-    x = {
-        {1484,'Лас Вентурас - Диллимор'},
-        {1476,'Лас Вентурас - Ангел Пайн'},
-        {2166,'Лос Сантос - Ангел Пайн'},
-        {2227,'Лос Сантос - Лас Пайсадас'}
-    },
-    y = {
-        {304,'Cан Фиерро - Лас Пайсадас'},
-        {233,'Cан Фиерро - Диллимор'}
-    }
-}
-
-function sampev.onSetRaceCheckpoint(type, position, nextPosition, size)
-    for index,id in pairs(navigator.x) do
-        if math.floor(position.x) == id[1] then
-            direct = id[2]
+        elseif target[k] == nil then
+            target[k] = v
+            changed = true
         end
     end
-    for index,id in pairs(navigator.y) do
-        if math.floor(position.y) == id[1] then
-            direct = id[2]
-        end
-    end
+    return changed
 end
 
-function sampev.onServerMessage(color, text)
-    if text:find("Взвешивание завершено..") then
-        weight = 'пройдено'
-    end
-    if text:find("Вам был добавлен предмет 'Ларец дальнобойщика'") then
-        settings.stats.boxing = settings.stats.boxing + 1      
-        save()
-    end
-    if text:find('Ваша зарплата за рейс: $(%d+)') then	    
-        local salary = text:match('Ваша зарплата за рейс: $(%d+)')
-        settings.stats.zarplatas = settings .stats.zarplatas + salary
-        settings.stats.reys = settings.stats.reys + 1
-        weight = 'не пройдено'
-        save()
-    end
-    if text:find('Благодаря улучшениям вашей семьи вы получаете дополнительную зарплату: $(%d+).') then	    
-        local famzp = text:match('Благодаря улучшениям вашей семьи вы получаете дополнительную зарплату: $(%d+).')
-        settings.stats.zarplatas = settings.stats.zarplatas + famzp
-        save()
-    end
+function save()
+    return writeJsonDb(pathSettings, settings)
 end
 
-function sampev.onShowDialog(id, style, title, button1, button2, text)
-    if id == 15558 and skipdialogi[0] then sampSendDialogResponse(15558,1,-1,-1) return false end
-    if id == 15508 and skipdialogi[0] then sampSendDialogResponse(15508,1,-1,-1)  return false end
+function save_history_db()
+    while #historyDB.logs > 500 do
+        table.remove(historyDB.logs)
     end
-     
-    imgui.OnInitialize(function()
-	imgui.GetIO().IniFilename = ni
-	if isMonetLoader() then
-		fa.Init(14 * settings.cfg.custom_dpi)
-	else
-		fa.Init()
-	end
-	if settings.theme.moonmonet_theme_enable and monet_no_errors then
-		apply_moonmonet_theme()
-	else 
-		apply_dark_theme()
-	end
-end)
-function change_dpi()
-	if not isMonetLoader() then imgui.SetWindowFontScale(settings.cfg.custom_dpi) end
-end
-
-function main()
-if not isSampfuncsLoaded() or not isSampLoaded() then return end
-	while not isSampAvailable() do wait(100) end
-	while not sampIsLocalPlayerSpawned() do wait(0) end
-lua_thread.create(counter)
-sampAddChatMessage('[Truck Helper] {ffffff}Загрузка хелпера прошла успешно!',message_color)
-print(' Загрузка хелпера прошла успешно!')
-sampAddChatMessage('[Truck Helper] {ffffff}Чтоб открыть меню хелпера введите команду ' .. message_color_hex .. '/db', message_color)
-check_update()
-sampRegisterChatCommand('db', function() OilMenu[0] = not OilMenu[0] end)
-end
-
-
-imgui.OnFrame(function() return OilMenu[0] end, function(player)
-    imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
-		imgui.SetNextWindowSize(imgui.ImVec2(600 * MONET_DPI_SCALE, 375	* MONET_DPI_SCALE), imgui.Cond.FirstUseEver)
-    imgui.Begin(fa.TRUCK .. ' Truck Helper', OilMenu, imgui.WindowFlags.NoCollapse)
-    if imgui.BeginTabBar('Tabs') then			  
-        if imgui.BeginTabItem(fa.GEAR .. u8' Настройки инфобара') then
-        imgui.BeginChild('##1', imgui.ImVec2(589 * MONET_DPI_SCALE, 310 * MONET_DPI_SCALE), true)		
-            
-                if imgui.Checkbox(u8'Отображение информации',infobarik) then
-                    WinState[0]= not WinState[0]              
-                end
-                if imgui.Checkbox(u8'Отображение секундомера',vremena) then
-                    settings.cfg.vremena = vremena[0]
-                    save() 
-                end
-    
-         if imgui.Checkbox(u8'Отображение времени',realtime) then
-                    settings.cfg.realtime = realtime[0]
-                    save() 
-                end
-    
-                if imgui.Checkbox(u8'Отображение зарплаты',zarplata) then
-                    settings.cfg.zarplata = zarplata[0]
-                    save() 
-                end                                          
-                if imgui.Checkbox(u8'Отображение ларцов',larci) then 
-                    settings.cfg.larci = larci[0]
-                    save() 
-                end                                                                                            				
-                if imgui.Checkbox(u8'Отображение рейсов',reisi) then 
-                    settings.cfg.reisi = reisi[0]
-                    save() 
-                end     
-                if imgui.Checkbox(u8'Отображение навигатора',innavigator) then 
-                    settings.cfg.innavigator = innavigator[0]
-                    save() 
-                end   
-                 if imgui.Checkbox(u8'Отображение взвешивания',invzvesh) then 
-                    settings.cfg.invzvesh = invzvesh[0]
-                    save() 
-                end   
-                imgui.Separator()
-                if imgui.Checkbox(fa.FORWARD .. u8' Скип лишних диалогов',skipdialogi) then                       
-          settings.knopa.skipdialogi = skipdialogi[0]      
-                    save() 
-                end                      
-                imgui.SameLine()
-                imgui.Text(skipdialogi[0] and u8'активен' or u8'неактивен')
-                imgui.Separator()
-        if imgui.Button(u8'Секундомер вкл/выкл') then
-            tstate()
-        end   
-        imgui.SameLine() 
-if imgui.Button(u8' Очистить секундомер') then
-resetCounter()
-end   
-imgui.SameLine()      
-        if imgui.Button(u8'Очистить всё') then
-    deleteAll()
-            end                        
-               imgui.EndChild()		     
-            imgui.EndTabItem()
-        end
-               
-        if imgui.BeginTabItem(fa.GEAR .. u8' Настройки хелпбара') then
-        imgui.BeginChild('##1', imgui.ImVec2(589 * MONET_DPI_SCALE, 209 * MONET_DPI_SCALE), true)
-            
-                if imgui.Checkbox(u8'Отображение кнопок',infobarik2) then
-                    WinState2[0]= not WinState2[0]              
-                end     
-                if imgui.Checkbox(u8'Отображение кнопки [ Починка ] ',pochinka) then
-                    settings.knopa.pochinka = pochinka[0]
-                    save() 
-                end 
-                
-                if imgui.Checkbox(u8'Отображение кнопки [ Заправка ] ',fillcar) then
-                    settings.knopa.fillcar = fillcar[0]
-                    save() 
-                end 
-                
-                if imgui.Checkbox(u8'Отображение кнопки [ Ключи ] ',key) then
-                    settings.knopa.key = key[0]
-                    save() 
-               end
-                    
-                if imgui.Checkbox(u8'Отображение кнопки [ Двери ] ',dveri) then
-                    settings.knopa.dveri = dveri[0]
-                    save()
-               end
-               
-                if imgui.Checkbox(u8'Отображение кнопки [ Режим ] ',rejim) then
-                    settings.knopa.rejim = rejim[0]
-                    save() 
-                end
-                
-                if imgui.Checkbox(u8'Отображение кнопки [ Домкрат ] ',domk) then
-                    settings.knopa.domk = domk[0]
-                    save() 
-                end
-                                                
-        imgui.EndChild()		
-        imgui.EndTabItem()
-    end 
-   
-    
-    if imgui.BeginTabItem(fa.INFO .. u8' Информация') then
-    
-imgui.BeginChild('##1', imgui.ImVec2(589 * MONET_DPI_SCALE, 121 * MONET_DPI_SCALE), true)
-    imgui.CenterText(fa.CIRCLE_INFO .. u8' Дополнительная информация про хелпер')
-    imgui.Separator()
-    
-    imgui.Text(fa.CIRCLE_USER..u8" Разработчик данного хелпера: KJ // Likuur")
-				imgui.Separator()
-				imgui.Text(fa.CIRCLE_INFO..u8' Установленная версия хелпера ' .. thisScript().version)				
-				
-				imgui.Separator()
-				imgui.Text(fa.HEADSET..u8" Тех.поддержка по хелперу:")
-				imgui.SameLine()
-				if imgui.SmallButton('Telegram') then
-					openLink('https://t.me/Jake_S2')
-				end
-				
-				imgui.Separator()
-				imgui.Text(fa.GLOBE..u8" Тема хелпера на форуме BlastHack:")
-				imgui.SameLine()
-				if imgui.SmallButton(u8'https://www.blast.hk/threads/217684/') then
-					openLink('https://www.blast.hk/threads/217684/')							
-end
-				imgui.EndChild()					
-				imgui.BeginChild('##3', imgui.ImVec2(589 * settings.cfg.custom_dpi, 87 * settings.cfg.custom_dpi), true)
-				imgui.CenterText(fa.PALETTE .. u8' Цветовая тема хелпера:')
-				imgui.Separator()
-				if imgui.RadioButtonIntPtr(u8" Dark Theme ", theme, 0) then	
-					theme[0] = 0
-                    message_color = 0x009EFF
-                    message_color_hex = '{009EFF}'
-					settings.general.moonmonet_theme_enable = false
-					save()
-					
-					apply_dark_theme()
-				end
-				if monet_no_errors then
-					if imgui.RadioButtonIntPtr(u8" MoonMonet Theme ", theme, 1) then
-						theme[0] = 1
-						local r,g,b = mmcolor[0] * 255, mmcolor[1] * 255, mmcolor[2] * 255
-						local argb = join_argb(0, r, g, b)
-						settings.general.moonmonet_theme_enable = true
-						settings.general.moonmonet_theme_color = argb
-						message_color = "0x" .. argbToHexWithoutAlpha(0, r, g, b)
-						message_color_hex = '{' .. argbToHexWithoutAlpha(0, r, g, b) .. '}'
-						apply_moonmonet_theme()
-						save()
-					end
-					imgui.SameLine()
-					if theme[0] == 1 and imgui.ColorEdit3('## COLOR', mmcolor, imgui.ColorEditFlags.NoInputs) then
-						local r,g,b = mmcolor[0] * 255, mmcolor[1] * 255, mmcolor[2] * 255
-						local argb = join_argb(0, r, g, b)
-						-- settings.general.message_color = 
-						-- settings.general.message_color_hex = 
-						settings.general.moonmonet_theme_color = argb
-						message_color = "0x" .. argbToHexWithoutAlpha(0, r, g, b)
-						message_color_hex = '{' .. argbToHexWithoutAlpha(0, r, g, b) .. '}'
-						if theme[0] == 1 then
-							apply_moonmonet_theme()
-							save()
-						end
-					end
-				else
-					if imgui.RadioButtonIntPtr(u8" MoonMonet Theme | "..fa.TRIANGLE_EXCLAMATION .. u8' Ошибка: отсуствуют файлы библиотеки!', theme, 1) then
-						theme[0] = 0
-					end
-				end
-				imgui.EndChild()
-					imgui.BeginChild("##4",imgui.ImVec2(589 * MONET_DPI_SCALE, 42 * MONET_DPI_SCALE),true)
-				if imgui.Button(fa.ROTATE_RIGHT .. u8" Перезагрузка ", imgui.ImVec2(imgui.GetMiddleButtonX(4), 25 * settings.cfg.custom_dpi)) then
-					reload_script = true
-					thisScript():reload()
-				end
-	imgui.SameLine()
-	if imgui.Button(fa.POWER_OFF .. u8" Выключение ", imgui.ImVec2(imgui.GetMiddleButtonX(4), 25 * settings.cfg.custom_dpi)) then
-					imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ##off')
-				end
-				if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ##off', _, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoScrollbar ) then
-					change_dpi()
-					imgui.CenterText(u8'Вы действительно хотите выгрузить (отключить) хелпер?')
-					imgui.Separator()
-					if imgui.Button(fa.CIRCLE_XMARK .. u8' Нет, отменить', imgui.ImVec2(200 * settings.cfg.custom_dpi, 25 * settings.cfg.custom_dpi)) then
-						imgui.CloseCurrentPopup()
-					end
-					imgui.SameLine()
-					if imgui.Button(fa.POWER_OFF .. u8' Да, выгрузить', imgui.ImVec2(200 * settings.cfg.custom_dpi, 25 * settings.cfg.custom_dpi)) then
-						reload_script = true
-						play_error_sound()
-											sampAddChatMessage('[Truck Helper] {ffffff}Хелпер приостановил свою работу до следущего входа в игру!', message_color)
-												
-						end
-						thisScript():unload()
-					end   
-     					        
-imgui.SameLine()
-				if imgui.Button(fa.TRASH_CAN .. u8" Удаление ", imgui.ImVec2(imgui.GetMiddleButtonX(4), 25 * settings.cfg.custom_dpi)) then
-					imgui.OpenPopup(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ##delete')
-				end
-				if imgui.BeginPopupModal(fa.TRIANGLE_EXCLAMATION .. u8' Предупреждение ##delete', _, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoMove) then
-					if not isMonetLoader() then imgui.SetWindowFontScale(settings.cfg.custom_dpi) end
-					imgui.CenterText(u8'Вы действительно хотите удалить Truck Helper?')
-					imgui.Separator()
-					if imgui.Button(fa.CIRCLE_XMARK .. u8' Нет, отменить', imgui.ImVec2(200 * settings.cfg.custom_dpi, 25 * settings.cfg.custom_dpi)) then
-						imgui.CloseCurrentPopup()
-					end
-					imgui.SameLine()
-					if imgui.Button(fa.TRASH_CAN .. u8' Да, я хочу удалить', imgui.ImVec2(200 * settings.cfg.custom_dpi, 25 * settings.cfg.custom_dpi)) then
-						sampAddChatMessage('[Truck Helper] {ffffff}Хелпер полностю удалён из вашего устройства!',message_color)			
-						reload_script = true
-						os.remove(path_helper)
-						os.remove(path_settings)							os.remove(configDirectory) 							
-						thisScript():unload()
-					end
-					imgui.End()
-				end
-				imgui.EndChild()            
-        imgui.EndTabItem()
-        end
-        imgui.EndTabBar()
+    while #tripsDB > 500 do
+        table.remove(tripsDB)
     end
-    imgui.End() 
-end)  
-
-
-function deleteAll()
-    --и тут всё что нужно
-    settings.stats.reys = 0
-    settings.stats.boxing = 0
-    settings.stats.zarplatas = 0
-    save()
+    while #cratesDB > 500 do
+        table.remove(cratesDB)
+    end
+    local ok1 = writeJsonDb(pathLogs, historyDB.logs)
+    local ok2 = writeJsonDb(pathWeekdays, historyDB.weekdays)
+    local ok3 = writeJsonDb(pathTrips, tripsDB)
+    local ok4 = writeJsonDb(pathCrates, cratesDB)
+    return ok1 and ok2 and ok3 and ok4
 end
 
-function counter()
-    while true do
-        wait(1000)
-        if timeStatus then
-            time[0] = time[0] + 1
-            settings.cfg.time = time[0]
+function load_settings()
+    ensureDbFolder()
+    local parsed = readJsonDb(pathSettings)
+    if parsed then
+        settings = parsed
+        if mergeDefaults(default_settings, settings) then
             save()
         end
+    else
+        settings = default_settings
+        save()
     end
 end
 
-function tstate()
-    timeStatus = not timeStatus
-end
+function load_history_db()
+    ensureDbFolder()
+    local parsedLogs = readJsonDb(pathLogs)
+    historyDB.logs = parsedLogs or {}
 
-function resetCounter()
-    settings.cfg.time = 0
-    timeStatus = false
-    save()
-    time[0] = settings.cfg.time
-end
-
-sampRegisterChatCommand('calc', function(arg) 
-        if #arg == 0 or not arg:find('%d+') then return sampAddChatMessage('[Калькулятор]: {DE9F00}Ошибка, введите /calc [пример]', 0x08A351) end
-        sampAddChatMessage('[Truck Helper]: {009EFF}'..arg..' = '..assert(load("return " .. arg))(),message_color)
-    end)
-
-function get_clock(time)
-    local timezone_offset = 86400 - os.date('%H', 0) * 3600
-    if tonumber(time) >= 86400 then onDay = true else onDay = false end
-    return os.date((onDay and math.floor(time / 86400)..'д ' or '')..'%H:%M:%S', time + timezone_offset)
-end
-
-get_time = function ()
-		return os.date("%H:%M:%S")
-	end
-
-function play_error_sound()
-	if not isMonetLoader() and sampIsLocalPlayerSpawned() then
-		addOneOffSound(getCharCoordinates(PLAYER_PED), 1149)
-	end
-end
-
-
-function sampev.onShowTextDraw(id, data)
-	if data.text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~r~Sport!') then
-		sampAddChatMessage('[Truck Helper] {ffffff}Активирован режим езды Sport!',message_color)
-		return false
-	end
-	if data.text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~g~Comfort!') then
-		sampAddChatMessage('[Truck Helper] {ffffff}Активирован режим езды Comfort!',message_color)
-		return false
-	end
-end
-function sampev.onDisplayGameText(style,time,text)
-	if text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~r~Sport!') then
-		sampAddChatMessage('[Truck Helper] {ffffff}Активирован режим езды Sport!',message_color)
-		return false
-	end
-	if text:find('~n~~n~~n~~n~~n~~n~~n~~n~~w~Style: ~g~Comfort!') then
-		sampAddChatMessage('[Truck Helper] {ffffff}Активирован режим езды Comfort!',message_color)
-		return false
-	end
-end
---Автообновление взял у MTG MODS автор разрешил https://t.me/mtgmods
-imgui.OnFrame(function() return found_update[0] end, function(player)
-    imgui.SetNextWindowPos(imgui.ImVec2(sizeX / 2, sizeY / 2), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
-		imgui.Begin(fa.CIRCLE_INFO .. u8" Оповещение##found_update", _, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize )
-    imgui.CenterText(u8'У вас сейчас установлена версия хелпера ' .. u8(tostring(thisScript().version)) .. ".")
-		imgui.CenterText(u8'В базе данных найдена версия хелпера - ' .. u8(updateVer) .. ".")
-		imgui.CenterText(u8'Рекомендуется обновиться, дабы иметь весь актуальный функционал!')
-		imgui.Separator()
-		imgui.CenterText(u8('Что нового в версии ') .. u8(updateVer) .. ':')
-		imgui.Text(u8(updateInfoText))
-		imgui.Separator()
-		if imgui.Button(fa.CIRCLE_XMARK .. u8' Не обновлять ',  imgui.ImVec2(300 * settings.cfg.custom_dpi, 25 * settings.cfg.custom_dpi)) then
-			found_update[0] = false
-		end
-		imgui.SameLine()
-		if imgui.Button(fa.DOWNLOAD ..u8' Загрузить новую версию',  imgui.ImVec2(300 * settings.cfg.custom_dpi, 25 * settings.cfg.custom_dpi)) then
-			download_helper = true
-			downloadFileFromUrlToPath(updateUrl, path_helper)
-			found_update[0] = false
-		end
-		imgui.End()
+    local parsedWeekdays = readJsonDb(pathWeekdays)
+    if parsedWeekdays then
+        historyDB.weekdays = parsedWeekdays
+        mergeDefaults(default_weekdays_db, historyDB.weekdays)
+    else
+        historyDB.weekdays = default_weekdays_db
     end
-)
 
-function isMonetLoader() return MONET_VERSION ~= nil end
-if isMonetLoader() then
-gta = ffi.load('GTASA') 
-ffi.cdef[[
-    void _Z12AND_OpenLinkPKc(const char* link);
-]]
+    tripsDB = readJsonDb(pathTrips) or {}
+    cratesDB = readJsonDb(pathCrates) or {}
 
-function openLink(link)
-    gta._Z12AND_OpenLinkPKc(link)
-	end
+    save_history_db()
+end
 
+load_settings()
+load_history_db()
 
 if not settings.cfg.autofind_dpi then
-	print('[Truck Helper] Применение авто-размера менюшек...')
-	if isMonetLoader() then
-		settings.cfg.custom_dpi = MONET_DPI_SCALE
-	else
-		local base_width = 1366
-		local base_height = 768
-		local current_width, current_height = getScreenResolution()
-		local width_scale = current_width / base_width
-		local height_scale = current_height / base_height
-		settings.cfg.custom_dpi = (width_scale + height_scale) / 2
-	end
-	settings.cfg.autofind_dpi = true
-	print('[Truck Helper] Установлено значение: ' .. settings.cfg.custom_dpi)
-	save()
+    if IS_MOBILE then
+        settings.cfg.custom_dpi = MONET_DPI_SCALE or 1.0
+    else
+        settings.cfg.custom_dpi = ((sizeX / 1366) + (sizeY / 768)) / 2
+    end
+    settings.cfg.custom_dpi = tonumber(string.format('%.2f', settings.cfg.custom_dpi))
+    settings.cfg.autofind_dpi = true
+    save()
 end
 
+---------------------------------------------- [РџРµСЂРµРјРµРЅРЅС‹Рµ СЃРѕСЃС‚РѕСЏРЅРёСЏ] ----------------------------------------------
+local currentTab = 1
+local reload_script = false
+local need_update_helper = false
+local download_helper = false
+local updateUrl, updateVer, updateInfoText = '', '', ''
 
-function imgui.CenterText(text)
-    local width = imgui.GetWindowWidth()
-    local calc = imgui.CalcTextSize(text)
-    imgui.SetCursorPosX( width / 2 - calc.x / 2 )
-    imgui.Text(text)
-end
-function imgui.CenterTextDisabled(text)
-    local width = imgui.GetWindowWidth()
-    local calc = imgui.CalcTextSize(text)
-    imgui.SetCursorPosX( width / 2 - calc.x / 2 )
-    imgui.TextDisabled(text)
-end
-function imgui.CenterColumnText(text)
-    imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() / 2)) - imgui.CalcTextSize(text).x / 2)
-    imgui.Text(text)
-end
-function imgui.CenterColumnTextDisabled(text)
-    imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() / 2)) - imgui.CalcTextSize(text).x / 2)
-    imgui.TextDisabled(text)
-end
-function imgui.CenterColumnColorText(imgui_RGBA, text)
-    imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() / 2)) - imgui.CalcTextSize(text).x / 2)
-	imgui.TextColored(imgui_RGBA, text)
-end
-function imgui.CenterButton(text)
-    local width = imgui.GetWindowWidth()
-    local calc = imgui.CalcTextSize(text)
-    imgui.SetCursorPosX( width / 2 - calc.x / 2 )
-	if imgui.Button(text) then
-		return true
-	else
-		return false
-	end
-end
-function imgui.CenterColumnButton(text)
-	if text:find('(.+)##(.+)') then
-		local text1, text2 = text:match('(.+)##(.+)')
-		imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() / 2)) - imgui.CalcTextSize(text1).x / 2)
-	else
-		imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() / 2)) - imgui.CalcTextSize(text).x / 2)
-	end
-    if imgui.Button(text) then
-		return true
-	else
-		return false
-	end
-end
-function imgui.CenterColumnSmallButton(text)
-	if text:find('(.+)##(.+)') then
-		local text1, text2 = text:match('(.+)##(.+)')
-		imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() / 2)) - imgui.CalcTextSize(text1).x / 2)
-	else
-		imgui.SetCursorPosX((imgui.GetColumnOffset() + (imgui.GetColumnWidth() / 2)) - imgui.CalcTextSize(text).x / 2)
-	end
-    if imgui.SmallButton(text) then
-		return true
-	else
-		return false
-	end
-end
-function imgui.GetMiddleButtonX(count)
-    local width = imgui.GetWindowContentRegionWidth() 
-    local space = imgui.GetStyle().ItemSpacing.x
-    return count == 1 and width or width/count - ((space * (count-1)) / count)
-end
+local MainMenu = new.bool(false)
+local InfoBarWin = new.bool(settings.cfg.show_infobar)
+local HelpBarWin = new.bool(settings.cfg.show_helpbar)
+local FoundUpdateWin = new.bool(false)
 
-function apply_dark_theme()
-	imgui.SwitchContext()
-    imgui.GetStyle().WindowPadding = imgui.ImVec2(5 * settings.cfg.custom_dpi, 5 * settings.cfg.custom_dpi)
-    imgui.GetStyle().FramePadding = imgui.ImVec2(5 * settings.cfg.custom_dpi, 5 * settings.cfg.custom_dpi)
-    imgui.GetStyle().ItemSpacing = imgui.ImVec2(5 * settings.cfg.custom_dpi, 5 * settings.cfg.custom_dpi)
-    imgui.GetStyle().ItemInnerSpacing = imgui.ImVec2(2 * settings.cfg.custom_dpi, 2 * settings.cfg.custom_dpi)
-    imgui.GetStyle().TouchExtraPadding = imgui.ImVec2(0, 0)
-    imgui.GetStyle().IndentSpacing = 0
-    imgui.GetStyle().ScrollbarSize = 10 * settings.cfg.custom_dpi
-    imgui.GetStyle().GrabMinSize = 10 * settings.cfg.custom_dpi
-    imgui.GetStyle().WindowBorderSize = 1 * settings.cfg.custom_dpi
-    imgui.GetStyle().ChildBorderSize = 1 * settings.cfg.custom_dpi
-    imgui.GetStyle().PopupBorderSize = 1 * settings.cfg.custom_dpi
-    imgui.GetStyle().FrameBorderSize = 1 * settings.cfg.custom_dpi
-    imgui.GetStyle().TabBorderSize = 1 * settings.cfg.custom_dpi
-	imgui.GetStyle().WindowRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().ChildRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().FrameRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().PopupRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().ScrollbarRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().GrabRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().TabRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().WindowTitleAlign = imgui.ImVec2(0.5, 0.5)
-    imgui.GetStyle().ButtonTextAlign = imgui.ImVec2(0.5, 0.5)
-    imgui.GetStyle().SelectableTextAlign = imgui.ImVec2(0.5, 0.5)
-    imgui.GetStyle().Colors[imgui.Col.Text]                   = imgui.ImVec4(1.00, 1.00, 1.00, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.TextDisabled]           = imgui.ImVec4(0.50, 0.50, 0.50, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.WindowBg]               = imgui.ImVec4(0.07, 0.07, 0.07, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.ChildBg]                = imgui.ImVec4(0.07, 0.07, 0.07, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.PopupBg]                = imgui.ImVec4(0.07, 0.07, 0.07, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.Border]                 = imgui.ImVec4(0.25, 0.25, 0.26, 0.54)
-    imgui.GetStyle().Colors[imgui.Col.BorderShadow]           = imgui.ImVec4(0.00, 0.00, 0.00, 0.00)
-    imgui.GetStyle().Colors[imgui.Col.FrameBg]                = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.FrameBgHovered]         = imgui.ImVec4(0.25, 0.25, 0.26, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.FrameBgActive]          = imgui.ImVec4(0.25, 0.25, 0.26, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.TitleBg]                = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.TitleBgActive]          = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.TitleBgCollapsed]       = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.MenuBarBg]              = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.ScrollbarBg]            = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.ScrollbarGrab]          = imgui.ImVec4(0.00, 0.00, 0.00, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.ScrollbarGrabHovered]   = imgui.ImVec4(0.41, 0.41, 0.41, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.ScrollbarGrabActive]    = imgui.ImVec4(0.51, 0.51, 0.51, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.CheckMark]              = imgui.ImVec4(1.00, 1.00, 1.00, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.SliderGrab]             = imgui.ImVec4(0.21, 0.20, 0.20, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.SliderGrabActive]       = imgui.ImVec4(0.21, 0.20, 0.20, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.Button]                 = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.ButtonHovered]          = imgui.ImVec4(0.21, 0.20, 0.20, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.ButtonActive]           = imgui.ImVec4(0.41, 0.41, 0.41, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.Header]                 = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.HeaderHovered]          = imgui.ImVec4(0.20, 0.20, 0.20, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.HeaderActive]           = imgui.ImVec4(0.47, 0.47, 0.47, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.Separator]              = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.SeparatorHovered]       = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.SeparatorActive]        = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.ResizeGrip]             = imgui.ImVec4(1.00, 1.00, 1.00, 0.25)
-    imgui.GetStyle().Colors[imgui.Col.ResizeGripHovered]      = imgui.ImVec4(1.00, 1.00, 1.00, 0.67)
-    imgui.GetStyle().Colors[imgui.Col.ResizeGripActive]       = imgui.ImVec4(1.00, 1.00, 1.00, 0.95)
-    imgui.GetStyle().Colors[imgui.Col.Tab]                    = imgui.ImVec4(0.12, 0.12, 0.12, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.TabHovered]             = imgui.ImVec4(0.28, 0.28, 0.28, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.TabActive]              = imgui.ImVec4(0.30, 0.30, 0.30, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.TabUnfocused]           = imgui.ImVec4(0.07, 0.10, 0.15, 0.97)
-    imgui.GetStyle().Colors[imgui.Col.TabUnfocusedActive]     = imgui.ImVec4(0.14, 0.26, 0.42, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.PlotLines]              = imgui.ImVec4(0.61, 0.61, 0.61, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.PlotLinesHovered]       = imgui.ImVec4(1.00, 0.43, 0.35, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.PlotHistogram]          = imgui.ImVec4(0.90, 0.70, 0.00, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.PlotHistogramHovered]   = imgui.ImVec4(1.00, 0.60, 0.00, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.TextSelectedBg]         = imgui.ImVec4(1.00, 0.00, 0.00, 0.35)
-    imgui.GetStyle().Colors[imgui.Col.DragDropTarget]         = imgui.ImVec4(1.00, 1.00, 0.00, 0.90)
-    imgui.GetStyle().Colors[imgui.Col.NavHighlight]           = imgui.ImVec4(0.26, 0.59, 0.98, 1.00)
-    imgui.GetStyle().Colors[imgui.Col.NavWindowingHighlight]  = imgui.ImVec4(1.00, 1.00, 1.00, 0.70)
-    imgui.GetStyle().Colors[imgui.Col.NavWindowingDimBg]      = imgui.ImVec4(0.80, 0.80, 0.80, 0.20)
-    imgui.GetStyle().Colors[imgui.Col.ModalWindowDimBg]       = imgui.ImVec4(0.12, 0.12, 0.12, 0.95)    
+-- UI РєРѕРЅС‚СЂРѕР»С‹
+local ui_infobar = new.bool(settings.cfg.show_infobar)
+local ui_helpbar = new.bool(settings.cfg.show_helpbar)
+local ui_vremena = new.bool(settings.cfg.vremena)
+local ui_realtime = new.bool(settings.cfg.realtime)
+local ui_zarplata = new.bool(settings.cfg.zarplata)
+local ui_zarplata_hour = new.bool(settings.cfg.zarplata_hour)
+local ui_larci = new.bool(settings.cfg.larci)
+local ui_reisi = new.bool(settings.cfg.reisi)
+local ui_innavigator = new.bool(settings.cfg.innavigator)
+local ui_invzvesh = new.bool(settings.cfg.invzvesh)
+local ui_skipdialogi = new.bool(settings.cfg.skipdialogi)
+local ui_session_only = new.bool(settings.cfg.show_session_only)
+local ui_auto_engine = new.bool(settings.cfg.auto_engine_lights)
+local ui_dpi = new.float(settings.cfg.custom_dpi)
+local ui_transparent = new.int(settings.cfg.transparent)
+
+local ui_btn_pochinka = new.bool(settings.knopa.pochinka)
+local ui_btn_fillcar = new.bool(settings.knopa.fillcar)
+local ui_btn_key = new.bool(settings.knopa.key)
+local ui_btn_dveri = new.bool(settings.knopa.dveri)
+local ui_btn_rejim = new.bool(settings.knopa.rejim)
+local ui_btn_domk = new.bool(settings.knopa.domk)
+local ui_btn_lights = new.bool(settings.knopa.lights)
+local ui_btn_cruise = new.bool(settings.knopa.cruise)
+
+-- Р¤РёР»СЊС‚СЂС‹ Р»РѕРіРѕРІ РІРѕ РІРєР»Р°РґРєРµ "Р›РѕРіРё Рё Р‘Р”"
+local logFilterType = 1 -- 1 = Р’СЃРµ, 2 = Р РµР№СЃС‹, 3 = Р›Р°СЂС†С‹ Рё Р±РѕРЅСѓСЃС‹
+local logSearchBuf = new.char[64]('')
+
+-- РЎС‚Р°С‚РёСЃС‚РёРєР° Р·Р° С‚РµРєСѓС‰СѓСЋ СЃРµСЃСЃРёСЋ (СЃРјРµРЅСѓ)
+local sessionStats = {
+    money = 0,
+    crates = 0,
+    trips = 0,
+    crates_detail = {}
+}
+
+-- Р‘СѓС„РµСЂ С‚РµРєСѓС‰РµРіРѕ РЅРµР·Р°РІРµСЂС€С‘РЅРЅРѕРіРѕ СЂРµР№СЃР° (С‡С‚РѕР±С‹ РѕР±СЉРµРґРёРЅРёС‚СЊ Р·Р°СЂРїР»Р°С‚Сѓ, Р±РѕРЅСѓСЃ Рё Р»Р°СЂС†С‹ РІ РѕРґРЅСѓ РєСЂР°СЃРёРІСѓСЋ Р·Р°РїРёСЃСЊ СЂРµР№СЃР°)
+local currentTripBuffer = {
+    active = false,
+    route = 'РќРµ РѕРїСЂРµРґРµР»С‘РЅ',
+    baseSalary = 0,
+    bonusSalary = 0,
+    crates = {},
+    finishTimer = nil
+}
+
+-- РЎС‚Р°С‚СѓСЃ СЂРµР№СЃР°
+local weightStatus = 'РќРµ РїСЂРѕР№РґРµРЅРѕ'
+local weightPassed = false
+local routeDirection = 'РћР¶РёРґР°РЅРёРµ СЂРµР№СЃР°'
+local onActiveShift = false
+local timerRunning = false
+local elapsedSeconds = new.int(settings.cfg.time or 0)
+local cruiseActive = false
+local cruiseTargetSpeed = new.int(settings.cfg.cruise_speed or 90)
+local lastSaveClock = os.clock()
+
+-- РљСЌС€ С†РІРµС‚РѕРІ
+local themeCache = {
+    hex = '{009EFF}',
+    u32 = 0xFF009EFF,
+    accentVec4 = imgui.ImVec4(0.0, 0.62, 1.0, 1.0)
+}
+local mmcolor = new.float[3](0.0, 0.62, 1.0)
+
+---------------------------------------------- [РЈС‚РёР»РёС‚С‹, РїР°СЂСЃРёРЅРі Рё Р»РѕРіРёСЂРѕРІР°РЅРёРµ] ----------------------------------------------
+local function icon(name)
+    if fa_ok and fa and fa[name] then
+        return fa[name] .. ' '
+    end
+    return ''
 end
 
-
-function apply_moonmonet_theme()
-	local generated_color = moon_monet.buildColors(settings.general.moonmonet_theme_color, 1.0, true)
-	imgui.SwitchContext()
-	imgui.GetStyle().WindowPadding = imgui.ImVec2(5 * settings.cfg.custom_dpi, 5 * settings.cfg.custom_dpi)
-    imgui.GetStyle().FramePadding = imgui.ImVec2(5 * settings.cfg.custom_dpi, 5 * settings.cfg.custom_dpi)
-    imgui.GetStyle().ItemSpacing = imgui.ImVec2(5 * settings.cfg.custom_dpi, 5 * settings.cfg.custom_dpi)
-    imgui.GetStyle().ItemInnerSpacing = imgui.ImVec2(2 * settings.cfg.custom_dpi, 2 * settings.cfg.custom_dpi)
-    imgui.GetStyle().TouchExtraPadding = imgui.ImVec2(0, 0)
-    imgui.GetStyle().IndentSpacing = 0
-    imgui.GetStyle().ScrollbarSize = 10 * settings.cfg.custom_dpi
-    imgui.GetStyle().GrabMinSize = 10 * settings.cfg.custom_dpi
-    imgui.GetStyle().WindowBorderSize = 1 * settings.cfg.custom_dpi
-    imgui.GetStyle().ChildBorderSize = 1 * settings.cfg.custom_dpi
-    imgui.GetStyle().PopupBorderSize = 1 * settings.cfg.custom_dpi
-    imgui.GetStyle().FrameBorderSize = 1 * settings.cfg.custom_dpi
-    imgui.GetStyle().TabBorderSize = 1 * settings.cfg.custom_dpi
-	imgui.GetStyle().WindowRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().ChildRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().FrameRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().PopupRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().ScrollbarRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().GrabRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().TabRounding = 8 * settings.cfg.custom_dpi
-    imgui.GetStyle().WindowTitleAlign = imgui.ImVec2(0.5, 0.5)
-    imgui.GetStyle().ButtonTextAlign = imgui.ImVec2(0.5, 0.5)
-    imgui.GetStyle().SelectableTextAlign = imgui.ImVec2(0.5, 0.5)
-	imgui.GetStyle().Colors[imgui.Col.Text] = ColorAccentsAdapter(generated_color.accent2.color_50):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.TextDisabled] = ColorAccentsAdapter(generated_color.neutral1.color_600):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.WindowBg] = ColorAccentsAdapter(generated_color.accent2.color_900):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ChildBg] = ColorAccentsAdapter(generated_color.accent2.color_800):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.PopupBg] = ColorAccentsAdapter(generated_color.accent2.color_700):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.Border] = ColorAccentsAdapter(generated_color.accent1.color_200):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.Separator] = ColorAccentsAdapter(generated_color.accent1.color_200):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.BorderShadow] = imgui.ImVec4(0.00, 0.00, 0.00, 0.00)
-	imgui.GetStyle().Colors[imgui.Col.FrameBg] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0x60):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.FrameBgHovered] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0x70):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.FrameBgActive] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0x50):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.TitleBg] = ColorAccentsAdapter(generated_color.accent2.color_700):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.TitleBgCollapsed] = ColorAccentsAdapter(generated_color.accent2.color_700):apply_alpha(0x7f):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.TitleBgActive] = ColorAccentsAdapter(generated_color.accent2.color_700):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.MenuBarBg] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0x91):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ScrollbarBg] = imgui.ImVec4(0,0,0,0)
-	imgui.GetStyle().Colors[imgui.Col.ScrollbarGrab] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0x85):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ScrollbarGrabHovered] = ColorAccentsAdapter(generated_color.accent1.color_600):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ScrollbarGrabActive] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0xb3):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.CheckMark] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.SliderGrab] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.SliderGrabActive] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0x80):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.Button] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ButtonHovered] = ColorAccentsAdapter(generated_color.accent1.color_200):apply_alpha(0xb3):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ButtonActive] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0xb3):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.Tab] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.TabActive] = ColorAccentsAdapter(generated_color.accent1.color_200):apply_alpha(0xb3):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.TabHovered] = ColorAccentsAdapter(generated_color.accent1.color_200):apply_alpha(0xb3):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.Header] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.HeaderHovered] = ColorAccentsAdapter(generated_color.accent1.color_600):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.HeaderActive] = ColorAccentsAdapter(generated_color.accent1.color_600):apply_alpha(0xb3):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ResizeGrip] = ColorAccentsAdapter(generated_color.accent2.color_700):apply_alpha(0xcc):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ResizeGripHovered] = ColorAccentsAdapter(generated_color.accent2.color_700):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ResizeGripActive] = ColorAccentsAdapter(generated_color.accent2.color_700):apply_alpha(0xb3):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.PlotLines] = ColorAccentsAdapter(generated_color.accent2.color_600):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.PlotLinesHovered] = ColorAccentsAdapter(generated_color.accent1.color_600):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.PlotHistogram] = ColorAccentsAdapter(generated_color.accent2.color_600):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.PlotHistogramHovered] = ColorAccentsAdapter(generated_color.accent1.color_600):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.TextSelectedBg] = ColorAccentsAdapter(generated_color.accent1.color_600):as_vec4()
-	imgui.GetStyle().Colors[imgui.Col.ModalWindowDimBg] = ColorAccentsAdapter(generated_color.accent1.color_200):apply_alpha(0x99):as_vec4()
-end
-function argbToHexWithoutAlpha(alpha, red, green, blue)
-    return string.format("%02X%02X%02X", red, green, blue)
-end
-function rgba_to_argb(rgba_color)
-    -- Получаем компоненты цвета
-    local r = bit32.band(bit32.rshift(rgba_color, 24), 0xFF)
-    local g = bit32.band(bit32.rshift(rgba_color, 16), 0xFF)
-    local b = bit32.band(bit32.rshift(rgba_color, 8), 0xFF)
-    local a = bit32.band(rgba_color, 0xFF)
-    
-    -- Собираем ARGB цвет
-    local argb_color = bit32.bor(bit32.lshift(a, 24), bit32.lshift(r, 16), bit32.lshift(g, 8), b)
-    
-    return argb_color
-end
-function join_argb(a, r, g, b)
-    local argb = b 
-    argb = bit.bor(argb, bit.lshift(g, 8))
-    argb = bit.bor(argb, bit.lshift(r, 16))    
-    argb = bit.bor(argb, bit.lshift(a, 24))
-    return argb
-end
-function explode_argb(argb)
+local function explode_argb(argb)
     local a = bit.band(bit.rshift(argb, 24), 0xFF)
     local r = bit.band(bit.rshift(argb, 16), 0xFF)
     local g = bit.band(bit.rshift(argb, 8), 0xFF)
     local b = bit.band(argb, 0xFF)
     return a, r, g, b
 end
-function rgba_to_hex(rgba)
-    local r = bit.rshift(rgba, 24) % 256
-    local g = bit.rshift(rgba, 16) % 256
-    local b = bit.rshift(rgba, 8) % 256
-    local a = rgba % 256
-    return string.format("%02X%02X%02X", r, g, b)
+
+local function join_argb(a, r, g, b)
+    local argb = b
+    argb = bit.bor(argb, bit.lshift(g, 8))
+    argb = bit.bor(argb, bit.lshift(r, 16))
+    argb = bit.bor(argb, bit.lshift(a, 24))
+    return argb
 end
-function ARGBtoRGB(color) 
-	return bit.band(color, 0xFFFFFF) 
-end
-function ColorAccentsAdapter(color)
+
+local function ColorAccentsAdapter(color)
     local a, r, g, b = explode_argb(color)
-    local ret = {a = a, r = r, g = g, b = b}
-    function ret:apply_alpha(alpha)
+    local obj = { a = a, r = r, g = g, b = b }
+    function obj:apply_alpha(alpha)
         self.a = alpha
         return self
     end
-    function ret:as_u32()
-        return join_argb(self.a, self.b, self.g, self.r)
-    end
-    function ret:as_vec4()
+    function obj:as_vec4()
         return imgui.ImVec4(self.r / 255, self.g / 255, self.b / 255, self.a / 255)
     end
-    function ret:as_argb()
-        return join_argb(self.a, self.r, self.g, self.b)
-    end
-    function ret:as_rgba()
-        return join_argb(self.r, self.g, self.b, self.a)
-    end
-    function ret:as_chat()
-        return string.format("%06X", ARGBtoRGB(join_argb(self.a, self.r, self.g, self.b)))
-    end  
-    return ret
+    return obj
 end
 
+local function stripColors(str)
+    return (str:gsub('{%x%x%x%x%x%x}', ''))
+end
+
+local function parseMoney(rawStr)
+    if not rawStr then return 0 end
+    local digits = rawStr:gsub('[^%d]', '')
+    return tonumber(digits) or 0
+end
+
+function separator(number)
+    local formatted = tostring(math.floor(tonumber(number) or 0)):reverse():gsub('%d%d%d', '%1 '):reverse()
+    return (formatted:gsub('^%s+', ''))
+end
+
+-- Р”РѕР±Р°РІР»РµРЅРёРµ Р·Р°РїРёСЃРё РІ Р±Р°Р·Сѓ РґР°РЅРЅС‹С… Р»РѕРіРѕРІ СЃ С‚РѕС‡РЅС‹Рј РІСЂРµРјРµРЅРµРј РґРѕ СЃРµРєСѓРЅРґС‹ [Р§Р§:РњРњ:РЎРЎ]
+local function addLogEntry(entryType, summaryText, moneyAmount, routeName, itemsText)
+    local now = os.time()
+    local timeStr = os.date('%H:%M:%S', now)
+    local dateStr = os.date('%d.%m.%Y', now)
+    local wdIdx = getRuWeekdayIndex(now)
+
+    local entry = {
+        ts = now,
+        date = dateStr,
+        time = timeStr,
+        weekday = wdIdx,
+        type = entryType, -- 'trip', 'crate', 'bonus', 'event'
+        text = summaryText,
+        money = moneyAmount or 0,
+        route = routeName or '',
+        items = itemsText or ''
+    }
+
+    table.insert(historyDB.logs, 1, entry)
+    if entryType == 'trip' then
+        table.insert(tripsDB, 1, entry)
+    elseif entryType == 'crate' then
+        table.insert(cratesDB, 1, entry)
+    end
+    save_history_db()
+end
+
+local function recordWeekdayStats(moneyDelta, tripsDelta, cratesDelta)
+    local wdKey = tostring(getRuWeekdayIndex(os.time()))
+    if not historyDB.weekdays[wdKey] then
+        historyDB.weekdays[wdKey] = { money = 0, trips = 0, crates = 0 }
+    end
+    local wd = historyDB.weekdays[wdKey]
+    wd.money = (wd.money or 0) + (moneyDelta or 0)
+    wd.trips = (wd.trips or 0) + (tripsDelta or 0)
+    wd.crates = (wd.crates or 0) + (cratesDelta or 0)
+    save_history_db()
+end
+
+local function addMoneyStat(amount)
+    if amount <= 0 then return end
+    settings.stats.zarplatas = (settings.stats.zarplatas or 0) + amount
+    sessionStats.money = sessionStats.money + amount
+    recordWeekdayStats(amount, 0, 0)
+end
+
+local function addCrateStat(crateName, count)
+    count = count or 1
+    if count <= 0 then return end
+    settings.stats.boxing = (settings.stats.boxing or 0) + count
+    sessionStats.crates = sessionStats.crates + count
+
+    if not settings.stats.crates_detail then settings.stats.crates_detail = {} end
+    settings.stats.crates_detail[crateName] = (settings.stats.crates_detail[crateName] or 0) + count
+    sessionStats.crates_detail[crateName] = (sessionStats.crates_detail[crateName] or 0) + count
+
+    recordWeekdayStats(0, 0, count)
+end
+
+-- Р¤РёРЅР°Р»РёР·Р°С†РёСЏ Р·Р°РїРёСЃРё Р·Р°РІРµСЂС€С‘РЅРЅРѕРіРѕ СЂРµР№СЃР° (СЃРѕР±РёСЂР°РµС‚ Р·Р°СЂРїР»Р°С‚Сѓ + Р±РѕРЅСѓСЃ + РІС‹РїР°РІС€РёРµ РІ РєРѕРЅС†Рµ СЂРµР№СЃР° Р»Р°СЂС†С‹)
+local function flushCompletedTrip()
+    if not currentTripBuffer.active then return end
+    local totalTripMoney = currentTripBuffer.baseSalary + currentTripBuffer.bonusSalary
+    local routeStr = (currentTripBuffer.route and currentTripBuffer.route ~= '' and currentTripBuffer.route ~= 'РћР¶РёРґР°РЅРёРµ СЂРµР№СЃР°')
+        and currentTripBuffer.route or 'РњР°СЂС€СЂСѓС‚ РЅРµ СѓРєР°Р·Р°РЅ'
+
+    local lootList = {}
+    for cName, cQty in pairs(currentTripBuffer.crates) do
+        table.insert(lootList, cName .. ' (x' .. cQty .. ')')
+    end
+    local lootStr = (#lootList > 0) and table.concat(lootList, ', ') or 'Р‘РµР· Р»Р°СЂС†РѕРІ'
+
+    local summary = string.format(
+        'Р РµР№СЃ Р·Р°РІРµСЂС€С‘РЅ [%s] | Р—Р°СЂРїР»Р°С‚Р°: $%s%s | Р›СѓС‚: %s',
+        routeStr,
+        separator(totalTripMoney),
+        currentTripBuffer.bonusSalary > 0 and (' (РІ С‚.С‡. Р±РѕРЅСѓСЃ $' .. separator(currentTripBuffer.bonusSalary) .. ')') or '',
+        lootStr
+    )
+
+    addLogEntry('trip', summary, totalTripMoney, routeStr, lootStr)
+
+    currentTripBuffer.active = false
+    currentTripBuffer.baseSalary = 0
+    currentTripBuffer.bonusSalary = 0
+    currentTripBuffer.crates = {}
+end
+
+function apply_theme()
+    local alphaMult = (settings.cfg.transparent or 85) / 100
+    local scale = settings.cfg.custom_dpi or 1.0
+
+    local style = imgui.GetStyle()
+    local colors = style.Colors
+    local clr = imgui.Col
+
+    style.WindowPadding = imgui.ImVec2(10 * scale, 10 * scale)
+    style.FramePadding = imgui.ImVec2(8 * scale, 6 * scale)
+    style.ItemSpacing = imgui.ImVec2(8 * scale, 6 * scale)
+    style.ItemInnerSpacing = imgui.ImVec2(4 * scale, 4 * scale)
+    style.TouchExtraPadding = imgui.ImVec2(2 * scale, 2 * scale)
+    style.IndentSpacing = 12 * scale
+    style.ScrollbarSize = 12 * scale
+    style.GrabMinSize = 14 * scale
+
+    style.WindowBorderSize = 1 * scale
+    style.ChildBorderSize = 1 * scale
+    style.PopupBorderSize = 1 * scale
+    style.FrameBorderSize = 0
+    style.TabBorderSize = 0
+
+    style.WindowRounding = 12 * scale
+    style.ChildRounding = 10 * scale
+    style.FrameRounding = 8 * scale
+    style.PopupRounding = 10 * scale
+    style.ScrollbarRounding = 8 * scale
+    style.GrabRounding = 8 * scale
+    style.TabRounding = 8 * scale
+
+    style.WindowTitleAlign = imgui.ImVec2(0.5, 0.5)
+    style.ButtonTextAlign = imgui.ImVec2(0.5, 0.5)
+
+    if monet_ok and monet then
+        local gen = monet.buildColors(settings.theme.moonmonet, 1.0, true)
+        local _, r, g, b = explode_argb(gen.accent1.color_300)
+        themeCache.hex = '{' .. string.format('%02X%02X%02X', r, g, b) .. '}'
+        themeCache.u32 = gen.accent1.color_300
+        themeCache.accentVec4 = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
+
+        colors[clr.Text] = ColorAccentsAdapter(gen.accent2.color_50):as_vec4()
+        colors[clr.TextDisabled] = ColorAccentsAdapter(gen.neutral1.color_500):as_vec4()
+        colors[clr.WindowBg] = ColorAccentsAdapter(gen.neutral1.color_900):apply_alpha(math.floor(245 * alphaMult)):as_vec4()
+        colors[clr.ChildBg] = ColorAccentsAdapter(gen.neutral1.color_800):apply_alpha(math.floor(210 * alphaMult)):as_vec4()
+        colors[clr.PopupBg] = ColorAccentsAdapter(gen.neutral1.color_800):apply_alpha(245):as_vec4()
+        colors[clr.Border] = ColorAccentsAdapter(gen.accent1.color_300):apply_alpha(90):as_vec4()
+        colors[clr.Separator] = ColorAccentsAdapter(gen.accent1.color_300):apply_alpha(70):as_vec4()
+        colors[clr.FrameBg] = ColorAccentsAdapter(gen.accent2.color_700):apply_alpha(150):as_vec4()
+        colors[clr.FrameBgHovered] = ColorAccentsAdapter(gen.accent2.color_600):apply_alpha(190):as_vec4()
+        colors[clr.FrameBgActive] = ColorAccentsAdapter(gen.accent1.color_600):apply_alpha(210):as_vec4()
+        colors[clr.TitleBg] = ColorAccentsAdapter(gen.neutral1.color_900):as_vec4()
+        colors[clr.TitleBgActive] = ColorAccentsAdapter(gen.accent2.color_800):as_vec4()
+        colors[clr.TitleBgCollapsed] = ColorAccentsAdapter(gen.neutral1.color_900):apply_alpha(180):as_vec4()
+        colors[clr.CheckMark] = ColorAccentsAdapter(gen.accent1.color_300):as_vec4()
+        colors[clr.SliderGrab] = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
+        colors[clr.SliderGrabActive] = ColorAccentsAdapter(gen.accent1.color_200):as_vec4()
+        colors[clr.Button] = ColorAccentsAdapter(gen.accent1.color_600):apply_alpha(210):as_vec4()
+        colors[clr.ButtonHovered] = ColorAccentsAdapter(gen.accent1.color_500):as_vec4()
+        colors[clr.ButtonActive] = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
+        colors[clr.Header] = ColorAccentsAdapter(gen.accent1.color_600):apply_alpha(180):as_vec4()
+        colors[clr.HeaderHovered] = ColorAccentsAdapter(gen.accent1.color_500):as_vec4()
+        colors[clr.HeaderActive] = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
+        colors[clr.ScrollbarBg] = imgui.ImVec4(0, 0, 0, 0)
+        colors[clr.ScrollbarGrab] = ColorAccentsAdapter(gen.accent1.color_500):apply_alpha(140):as_vec4()
+        colors[clr.ScrollbarGrabHovered] = ColorAccentsAdapter(gen.accent1.color_400):as_vec4()
+        colors[clr.ScrollbarGrabActive] = ColorAccentsAdapter(gen.accent1.color_300):as_vec4()
+    else
+        colors[clr.WindowBg] = imgui.ImVec4(0.08, 0.09, 0.11, 0.92 * alphaMult)
+        colors[clr.ChildBg] = imgui.ImVec4(0.12, 0.13, 0.16, 0.85 * alphaMult)
+        colors[clr.Button] = imgui.ImVec4(0.16, 0.45, 0.78, 0.85)
+        colors[clr.ButtonHovered] = imgui.ImVec4(0.20, 0.53, 0.88, 1.00)
+        colors[clr.ButtonActive] = imgui.ImVec4(0.12, 0.38, 0.68, 1.00)
+    end
+end
+
+function msg(text)
+    sampAddChatMessage('[Truck Helper]: {FFFFFF}' .. text, themeCache.u32)
+end
+
+function show_arz_notify(ntype, title, text, duration)
+    if IS_MOBILE then
+        local styleInt = 3
+        if ntype == 'success' then styleInt = 1
+        elseif ntype == 'error' then styleInt = 2 end
+
+        local bs1 = raknetNewBitStream()
+        raknetBitStreamWriteInt8(bs1, 62)
+        raknetBitStreamWriteInt8(bs1, 6)
+        raknetBitStreamWriteBool(bs1, true)
+        raknetEmulPacketReceiveBitStream(220, bs1)
+        raknetDeleteBitStream(bs1)
+
+        local jsonStr = encodeJson({
+            styleInt = styleInt,
+            title = title,
+            text = text,
+            duration = duration or 2500
+        })
+        local bs2 = raknetNewBitStream()
+        raknetBitStreamWriteInt8(bs2, 84)
+        raknetBitStreamWriteInt8(bs2, 6)
+        raknetBitStreamWriteInt8(bs2, 0)
+        raknetBitStreamWriteInt32(bs2, #jsonStr)
+        raknetBitStreamWriteString(bs2, jsonStr)
+        raknetEmulPacketReceiveBitStream(220, bs2)
+        raknetDeleteBitStream(bs2)
+    else
+        local str = ("window.executeEvent('event.notify.initialize', '[\"%s\", \"%s\", \"%s\", \"%s\"]');"):format(ntype, title, text, duration or 2500)
+        local bs = raknetNewBitStream()
+        raknetBitStreamWriteInt8(bs, 17)
+        raknetBitStreamWriteInt32(bs, 0)
+        raknetBitStreamWriteInt32(bs, #str)
+        raknetBitStreamWriteString(bs, str)
+        raknetEmulPacketReceiveBitStream(220, bs)
+        raknetDeleteBitStream(bs)
+    end
+end
+
+function format_clock(sec)
+    sec = tonumber(sec) or 0
+    local days = math.floor(sec / 86400)
+    local hours = math.floor((sec % 86400) / 3600)
+    local mins = math.floor((sec % 3600) / 60)
+    local s = sec % 60
+    if days > 0 then
+        return string.format('%dРґ %02d:%02d:%02d', days, hours, mins, s)
+    end
+    return string.format('%02d:%02d:%02d', hours, mins, s)
+end
+
+function openLink(link)
+    if IS_MOBILE then
+        pcall(function()
+            local gta = ffi.load('GTASA')
+            ffi.cdef[[ void _Z12AND_OpenLinkPKc(const char* link); ]]
+            gta._Z12AND_OpenLinkPKc(link)
+        end)
+    else
+        os.execute('explorer "' .. link .. '"')
+    end
+end
+
+---------------------------------------------- [Р‘РµР·РѕРїР°СЃРЅС‹Р№ РєР°Р»СЊРєСѓР»СЏС‚РѕСЂ] ----------------------------------------------
+local function safeEvalMath(expr)
+    local clean = expr:gsub('%s+', ''):gsub(',', '.')
+    if #clean == 0 or clean:find('[^%d%+%-%*%/%%%.%(%)]') then
+        return nil
+    end
+    local fn = load('return (' .. clean .. ')', 'calc', 't', {})
+    if not fn then return nil end
+    local ok, res = pcall(fn)
+    if ok and type(res) == 'number' and res == res and math.abs(res) ~= math.huge then
+        return res
+    end
+    return nil
+end
+
+---------------------------------------------- [РћР±РЅРѕРІР»РµРЅРёСЏ] ----------------------------------------------
+function downloadToFile(url, path, callback, progressInterval)
+    if not effil_ok then return end
+    callback = callback or function() end
+    progressInterval = progressInterval or 0.15
+    local progressChannel = effil.channel(0)
+
+    local runner = effil.thread(function(u, p, interval)
+        local http = require('socket.http')
+        local ltn = require('ltn12')
+        local r, c, h = http.request({ method = 'HEAD', url = u })
+        if c ~= 200 then return false, c end
+        local total_size = h and h['content-length'] or 0
+        local f = io.open(p, 'wb')
+        if not f then return false, 'failed to open file' end
+        local lastProg = 0
+        local success, res, status_code = pcall(http.request, {
+            method = 'GET',
+            url = u,
+            sink = function(chunk, err)
+                local clock = os.clock()
+                if chunk and (clock - lastProg) >= interval then
+                    progressChannel:push('downloading', f:seek('end'), total_size)
+                    lastProg = clock
+                elseif err then
+                    progressChannel:push('error', err)
+                end
+                return ltn.sink.file(f)(chunk, err)
+            end
+        })
+        if not success then return false, res end
+        if not res then return false, status_code end
+        return true, total_size
+    end)
+
+    local thread = runner(url, path, progressInterval)
+
+    lua_thread.create(function()
+        while thread:status() == 'running' do
+            while progressChannel:size() > 0 do
+                local t, pos, tot = progressChannel:pop()
+                callback(t, pos, tot)
+            end
+            wait(50)
+        end
+        local st = thread:status()
+        if st == 'completed' then
+            local ok, val = thread:get()
+            if ok then callback('finished', val) else callback('error', val) end
+        else
+            callback('error', 'thread failed')
+        end
+    end)
+end
+
+local function readJsonFile(filePath)
+    if not doesFileExist(filePath) then return nil end
+    local f = io.open(filePath, 'r')
+    if not f then return nil end
+    local content = f:read('*a')
+    f:close()
+    local ok, data = pcall(decodeJson, content)
+    return (ok and type(data) == 'table') and data or nil
+end
+
+function check_update()
+    local path = configDir .. '/Update_Info.json'
+    os.remove(path)
+    local url = 'https://github.com/LikuurM/Arizona-Scripts/raw/refs/heads/main/Update_Info.json'
+    if IS_MOBILE and effil_ok then
+        downloadToFile(url, path, function(status)
+            if status == 'finished' then
+                local info = readJsonFile(path)
+                if info and info.current_version and tostring(thisScript().version) ~= tostring(info.current_version) then
+                    need_update_helper = true
+                    updateUrl = info.update_url or ''
+                    updateVer = tostring(info.current_version)
+                    updateInfoText = tostring(info.update_info or 'РЈР»СѓС‡С€РµРЅРёСЏ Рё РёСЃРїСЂР°РІР»РµРЅРёСЏ РѕС€РёР±РѕРє.')
+                    FoundUpdateWin[0] = true
+                    msg('Р”РѕСЃС‚СѓРїРЅРѕ РѕР±РЅРѕРІР»РµРЅРёРµ РґРѕ РІРµСЂСЃРёРё ' .. themeCache.hex .. updateVer)
+                end
+            end
+        end)
+    elseif not IS_MOBILE then
+        downloadUrlToFile(url, path, function(_, status)
+            if status == 6 then
+                local info = readJsonFile(path)
+                if info and info.current_version and tostring(thisScript().version) ~= tostring(info.current_version) then
+                    need_update_helper = true
+                    updateUrl = info.update_url or ''
+                    updateVer = tostring(info.current_version)
+                    updateInfoText = tostring(info.update_info or '')
+                    FoundUpdateWin[0] = true
+                end
+            end
+        end)
+    end
+end
+
+function downloadFileFromUrlToPath(url, path)
+    if IS_MOBILE and effil_ok then
+        downloadToFile(url, path, function(status)
+            if status == 'finished' and download_helper then
+                msg('РћР±РЅРѕРІР»РµРЅРёРµ Р·Р°РіСЂСѓР¶РµРЅРѕ! РџРµСЂРµР·Р°РіСЂСѓР·РєР° СЃРєСЂРёРїС‚Р°...')
+                reload_script = true
+                lua_thread.create(function()
+                    wait(300)
+                    thisScript():reload()
+                end)
+            elseif status == 'error' then
+                msg('РћС€РёР±РєР° РїСЂРё СЃРєР°С‡РёРІР°РЅРёРё РѕР±РЅРѕРІР»РµРЅРёСЏ.')
+            end
+        end)
+    elseif not IS_MOBILE then
+        downloadUrlToFile(url, path, function(_, status)
+            if status == 6 and download_helper then
+                reload_script = true
+                thisScript():reload()
+            end
+        end)
+    end
+end
+
+---------------------------------------------- [SAMP Events & Р›РѕРіРёРєР° СЂРµР№СЃР°] ----------------------------------------------
+local navigatorRoutes = {
+    x = {
+        { 1484, 'Р›Р°СЃ-Р’РµРЅС‚СѓСЂР°СЃ вЂ” Р”РёР»Р»РёРјРѕСЂ' },
+        { 1476, 'Р›Р°СЃ-Р’РµРЅС‚СѓСЂР°СЃ вЂ” РђРЅРіРµР»-РџР°Р№РЅ' },
+        { 2166, 'Р›РѕСЃ-РЎР°РЅС‚РѕСЃ вЂ” РђРЅРіРµР»-РџР°Р№РЅ' },
+        { 2227, 'Р›РѕСЃ-РЎР°РЅС‚РѕСЃ вЂ” Р›Р°СЃ-РџР°Р№СЃР°РґР°СЃ' }
+    },
+    y = {
+        { 304, 'РЎР°РЅ-Р¤РёРµСЂСЂРѕ вЂ” Р›Р°СЃ-РџР°Р№СЃР°РґР°СЃ' },
+        { 233, 'РЎР°РЅ-Р¤РёРµСЂСЂРѕ вЂ” Р”РёР»Р»РёРјРѕСЂ' }
+    }
+}
+
+local knownCrates = {
+    ['Р›Р°СЂРµС† РґР°Р»СЊРЅРѕР±РѕР№С‰РёРєР°'] = true,
+    ['Р›Р°СЂРµС† СЃ РїСЂРµРјРёРµР№'] = true,
+    ['Super Car Box'] = true,
+    ['Р›Р°СЂРµС† РѕР»РёРіР°СЂС…Р°'] = true,
+    ['Р›Р°СЂРµС† РѕСЂРіР°РЅРёР·Р°С†РёРё'] = true,
+    ['Rare Box Yellow'] = true,
+    ['Rare Box Red'] = true,
+    ['Rare Box Blue'] = true,
+    ['РљРѕРЅС†РµРїС‚РєР°СЂ Р»Р°СЂРµС†'] = true,
+    ['Р›Р°СЂРµС† РєР»Р°РґРѕРёСЃРєР°С‚РµР»СЏ'] = true
+}
+
+function sampev.onSetRaceCheckpoint(ctype, position, nextPosition, size)
+    local px = math.floor(position.x)
+    local py = math.floor(position.y)
+    for _, item in ipairs(navigatorRoutes.x) do
+        if math.abs(px - item[1]) <= 3 then
+            routeDirection = item[2]
+            onActiveShift = true
+            return
+        end
+    end
+    for _, item in ipairs(navigatorRoutes.y) do
+        if math.abs(py - item[1]) <= 3 then
+            routeDirection = item[2]
+            onActiveShift = true
+            return
+        end
+    end
+end
+
+function sampev.onServerMessage(color, text)
+    local cleanText = stripColors(text)
+
+    -- Р—Р°С‰РёС‚Р° РѕС‚ С„РµР№РєРѕРІС‹С… СЃРѕРѕР±С‰РµРЅРёР№ РёРіСЂРѕРєРѕРІ
+    if cleanText:find('^%[.-%]%s*.-%[%d+%]:') or cleanText:find('^[A-Za-z0-9_]+%[%d+%]:') or cleanText:find('РіРѕРІРѕСЂРёС‚:') then
+        return
+    end
+
+    -- РќР°С‡Р°Р»Рѕ СЂРµР№СЃР° / РІР·СЏС‚РёРµ РїСЂРёС†РµРїР°
+    if cleanText:find('Р’С‹ СѓСЃРїРµС€РЅРѕ РІР·СЏР»Рё РіСЂСѓР·') or cleanText:find('Р”РѕСЃС‚Р°РІСЊС‚Рµ РіСЂСѓР·') or cleanText:find('РІР·РІРµС€РёРІР°РЅРёРµ') then
+        onActiveShift = true
+    end
+
+    -- Р’Р·РІРµС€РёРІР°РЅРёРµ
+    if cleanText:find('Р’Р·РІРµС€РёРІР°РЅРёРµ Р·Р°РІРµСЂС€РµРЅРѕ') then
+        weightStatus = 'РџСЂРѕР№РґРµРЅРѕ'
+        weightPassed = true
+        onActiveShift = true
+        show_arz_notify('success', 'Truck Helper', 'Р’Р·РІРµС€РёРІР°РЅРёРµ СѓСЃРїРµС€РЅРѕ РїСЂРѕР№РґРµРЅРѕ!', 2000)
+        addLogEntry('event', 'РџСЂРѕР№РґРµРЅРѕ РІР·РІРµС€РёРІР°РЅРёРµ РіСЂСѓР·Р°', 0, routeDirection, '')
+    end
+
+    -- Р’С‹РїР°РґРµРЅРёРµ Р»СЋР±С‹С… Р»Р°СЂС†РѕРІ Рё Р±РѕРєСЃРѕРІ
+    local itemName, itemQty = cleanText:match("Р’Р°Рј [Р±Р‘]С‹Р» РґРѕР±Р°РІР»РµРЅ РїСЂРµРґРјРµС‚ '([^']+)'%s*%(x(%d+)%)")
+    if not itemName then
+        itemName = cleanText:match("Р’Р°Рј [Р±Р‘]С‹Р» РґРѕР±Р°РІР»РµРЅ РїСЂРµРґРјРµС‚ '([^']+)'")
+        itemQty = 1
+    end
+    if not itemName then
+        itemName, itemQty = cleanText:match("Р’Р°Рј РґРѕР±Р°РІР»РµРЅ РїСЂРµРґРјРµС‚ '([^']+)'%s*%(x(%d+)%)")
+    end
+    if not itemName then
+        itemName = cleanText:match("Р’Р°Рј РґРѕР±Р°РІР»РµРЅ РїСЂРµРґРјРµС‚ '([^']+)'")
+        itemQty = 1
+    end
+
+    if itemName then
+        local qty = tonumber(itemQty) or 1
+        local isTruckerCrate = (itemName == 'Р›Р°СЂРµС† РґР°Р»СЊРЅРѕР±РѕР№С‰РёРєР°')
+        local isKnownCrate = knownCrates[itemName] or itemName:find('Р›Р°СЂРµС†') or itemName:find('Box')
+
+        if isTruckerCrate or (onActiveShift and isKnownCrate) then
+            addCrateStat(itemName, qty)
+            save()
+            show_arz_notify('success', 'Р’С‹РїР°Р» Р»Р°СЂРµС†!', itemName .. ' (+' .. qty .. ' С€С‚.) | Р’СЃРµРіРѕ: ' .. sessionStats.crates, 2800)
+
+            -- Р•СЃР»Рё СЂРµР№СЃ С‚РѕР»СЊРєРѕ С‡С‚Рѕ Р·Р°РІРµСЂС€РёР»СЃСЏ (РІ РїСЂРµРґРµР»Р°С… 2.5 СЃРµРє), РїСЂРёРєСЂРµРїР»СЏРµРј Р»Р°СЂРµС† РїСЂСЏРјРѕ Рє Р·Р°РїРёСЃРё СЌС‚РѕРіРѕ СЂРµР№СЃР°
+            if currentTripBuffer.active then
+                currentTripBuffer.crates[itemName] = (currentTripBuffer.crates[itemName] or 0) + qty
+            else
+                addLogEntry('crate', 'Р’С‹РїР°Р» РїСЂРµРґРјРµС‚: ' .. itemName .. ' (x' .. qty .. ')', 0, routeDirection, itemName .. ' (x' .. qty .. ')')
+            end
+        end
+    end
+
+    -- РћСЃРЅРѕРІРЅР°СЏ Р·Р°СЂРїР»Р°С‚Р° Р·Р° СЂРµР№СЃ
+    local rawSalary = cleanText:match('Р’Р°С€Р° Р·Р°СЂРїР»Р°С‚Р° Р·Р° СЂРµР№СЃ:%s*%$([%d%.,%s]+)')
+    if rawSalary then
+        -- Р•СЃР»Рё РїСЂРµРґС‹РґСѓС‰РёР№ Р±СѓС„РµСЂ РЅРµ Р±С‹Р» СЃР±СЂРѕС€РµРЅ, Р·Р°РєСЂС‹РІР°РµРј РµРіРѕ
+        if currentTripBuffer.active then
+            flushCompletedTrip()
+        end
+
+        local num = parseMoney(rawSalary)
+        addMoneyStat(num)
+        settings.stats.reys = (settings.stats.reys or 0) + 1
+        sessionStats.trips = sessionStats.trips + 1
+        recordWeekdayStats(0, 1, 0)
+
+        -- РћС‚РєСЂС‹РІР°РµРј Р±СѓС„РµСЂ СЃР±РѕСЂР° РґР°РЅРЅС‹С… Рѕ Р·Р°РІРµСЂС€С‘РЅРЅРѕРј СЂРµР№СЃРµ РЅР° 1.5 СЃРµРєСѓРЅРґС‹ (С‡С‚РѕР±С‹ РїРѕР№РјР°С‚СЊ СЃРµРјРµР№РЅС‹Р№ Р±РѕРЅСѓСЃ Рё Р»Р°СЂС†С‹, РєРѕС‚РѕСЂС‹Рµ РїСЂРёС…РѕРґСЏС‚ СЃР»РµРґРѕРј РІ С‡Р°С‚)
+        currentTripBuffer.active = true
+        currentTripBuffer.route = routeDirection
+        currentTripBuffer.baseSalary = num
+        currentTripBuffer.bonusSalary = 0
+        currentTripBuffer.crates = {}
+
+        lua_thread.create(function()
+            wait(1500)
+            flushCompletedTrip()
+        end)
+
+        weightStatus = 'РќРµ РїСЂРѕР№РґРµРЅРѕ'
+        weightPassed = false
+        routeDirection = 'Р РµР№СЃ Р·Р°РІРµСЂС€С‘РЅ'
+        save()
+        show_arz_notify('info', 'Р РµР№СЃ #' .. sessionStats.trips .. ' Р·Р°РІРµСЂС€С‘РЅ', 'Р—Р°СЂР°Р±РѕС‚Р°РЅРѕ: $' .. separator(num), 2800)
+    end
+
+    -- РЎРµРјРµР№РЅС‹Рµ СѓР»СѓС‡С€РµРЅРёСЏ (РґРѕРї. Р·Р°СЂРїР»Р°С‚Р°)
+    local rawFam = cleanText:match('Р‘Р»Р°РіРѕРґР°СЂСЏ СѓР»СѓС‡С€РµРЅРёСЏРј РІР°С€РµР№ СЃРµРјСЊРё РІС‹ РїРѕР»СѓС‡Р°РµС‚Рµ РґРѕРїРѕР»РЅРёС‚РµР»СЊРЅСѓСЋ Р·Р°СЂРїР»Р°С‚Сѓ:%s*%$([%d%.,%s]+)')
+    if rawFam then
+        local num = parseMoney(rawFam)
+        addMoneyStat(num)
+        save()
+        if currentTripBuffer.active then
+            currentTripBuffer.bonusSalary = currentTripBuffer.bonusSalary + num
+        else
+            addLogEntry('bonus', 'РЎРµРјРµР№РЅС‹Р№ Р±РѕРЅСѓСЃ Рє Р·Р°СЂРїР»Р°С‚Рµ: +$' .. separator(num), num, routeDirection, '')
+        end
+    end
+
+    -- Р‘РѕРЅСѓСЃС‹ / РїСЂРµРјРёРё Р·Р° СЂРµР№СЃ / РЅР°РІС‹Рє
+    local rawBonus = cleanText:match('Р”РѕРїРѕР»РЅРёС‚РµР»СЊРЅР°СЏ РїСЂРµРјРёСЏ Р·Р° СЂРµР№СЃ:%s*%$([%d%.,%s]+)')
+        or cleanText:match('Р‘РѕРЅСѓСЃ Р·Р° РЅР°РІС‹Рє РґР°Р»СЊРЅРѕР±РѕР№С‰РёРєР°:%s*%$([%d%.,%s]+)')
+        or cleanText:match('Р’С‹ РїРѕР»СѓС‡РёР»Рё РїСЂРµРјРёСЋ:%s*%$([%d%.,%s]+)')
+    if rawBonus then
+        local num = parseMoney(rawBonus)
+        addMoneyStat(num)
+        save()
+        if currentTripBuffer.active then
+            currentTripBuffer.bonusSalary = currentTripBuffer.bonusSalary + num
+        else
+            addLogEntry('bonus', 'Р”РѕРїРѕР»РЅРёС‚РµР»СЊРЅР°СЏ РїСЂРµРјРёСЏ Р·Р° СЂРµР№СЃ: +$' .. separator(num), num, routeDirection, '')
+        end
+    end
+
+    -- Р—Р°РІРµСЂС€РµРЅРёРµ СЃРјРµРЅС‹
+    if cleanText:find('Р’С‹ Р·Р°РєРѕРЅС‡РёР»Рё СЂР°Р±РѕС‡РёР№ РґРµРЅСЊ') or cleanText:find('Р Р°Р±РѕС‡РёР№ РґРµРЅСЊ Р·Р°РІРµСЂС€С‘РЅ') then
+        flushCompletedTrip()
+        onActiveShift = false
+        routeDirection = 'РЎРјРµРЅР° РѕРєРѕРЅС‡РµРЅР°'
+        weightStatus = 'РќРµ РїСЂРѕР№РґРµРЅРѕ'
+        weightPassed = false
+        addLogEntry('event', 'Р Р°Р±РѕС‡РёР№ РґРµРЅСЊ РґР°Р»СЊРЅРѕР±РѕР№С‰РёРєР° Р·Р°РІРµСЂС€С‘РЅ', 0, '', '')
+    end
+end
+
+function sampev.onShowDialog(id, style, title, button1, button2, text)
+    if settings.cfg.skipdialogi and (id == 15558 or id == 15508) then
+        if arz_ok and arz and arz.sampCloseCurrentDialogWithButton then
+            pcall(arz.sampCloseCurrentDialogWithButton, 1)
+        else
+            sampSendDialogResponse(id, 1, -1, '')
+        end
+        return false
+    end
+end
+
+function sampev.onShowTextDraw(id, data)
+    if data and data.text then
+        if data.text:find('Style: ~r~Sport!') then
+            msg('Р РµР¶РёРј РµР·РґС‹: {FF5252}Sport')
+            return false
+        elseif data.text:find('Style: ~g~Comfort!') then
+            msg('Р РµР¶РёРј РµР·РґС‹: {69F0AE}Comfort')
+            return false
+        end
+    end
+end
+
+function sampev.onDisplayGameText(style, time, text)
+    if text then
+        if text:find('Style: ~r~Sport!') then
+            msg('Р РµР¶РёРј РµР·РґС‹: {FF5252}Sport')
+            return false
+        elseif text:find('Style: ~g~Comfort!') then
+            msg('Р РµР¶РёРј РµР·РґС‹: {69F0AE}Comfort')
+            return false
+        end
+    end
+end
+
+---------------------------------------------- [ImGui РРЅРёС†РёР°Р»РёР·Р°С†РёСЏ Рё С…РµР»РїРµСЂС‹] ----------------------------------------------
+imgui.OnInitialize(function()
+    imgui.GetIO().IniFilename = nil
+    local tmp = imgui.ColorConvertU32ToFloat4(settings.theme.moonmonet)
+    mmcolor = new.float[3](tmp.z, tmp.y, tmp.x)
+
+    local config = imgui.ImFontConfig()
+    config.MergeMode = true
+    config.PixelSnapH = true
+    local fontSize = math.floor(17 * (settings.cfg.custom_dpi or 1.0))
+    if fontSize < 14 then fontSize = 14 end
+
+    if fa_ok and fa and fa.get_font_data_base85 then
+        local ranges = new.ImWchar[3](fa.min_range, fa.max_range, 0)
+        imgui.GetIO().Fonts:AddFontFromMemoryCompressedBase85TTF(fa.get_font_data_base85('solid'), fontSize, config, ranges)
+    end
+
+    apply_theme()
+end)
+
+local function CenterText(text)
+    local w = imgui.GetWindowWidth()
+    local calc = imgui.CalcTextSize(text)
+    imgui.SetCursorPosX((w - calc.x) * 0.5)
+    imgui.Text(text)
+end
+
+local function ColoredBadge(text, colorVec4)
+    imgui.TextColored(colorVec4, text)
+end
+
+local function SectionHeader(title)
+    imgui.Spacing()
+    imgui.TextColored(themeCache.accentVec4, title)
+    imgui.Separator()
+    imgui.Spacing()
+end
+
+local function calcMoneyPerHour()
+    local sec = elapsedSeconds[0]
+    if sec < 30 then return 0 end
+    local money = settings.cfg.show_session_only and sessionStats.money or (settings.stats.zarplatas or 0)
+    return math.floor((money / sec) * 3600)
+end
+
+---------------------------------------------- [РћРєРЅРѕ 1: РРЅС„РѕР±Р°СЂ] ----------------------------------------------
+imgui.OnFrame(function() return InfoBarWin[0] end, function()
+    imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.infobar.x, settings.windows_pos.infobar.y), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+    imgui.Begin('##TruckInfoBar', InfoBarWin, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.AlwaysAutoResize)
+
+    local pos = imgui.GetWindowPos()
+    local sz = imgui.GetWindowSize()
+    settings.windows_pos.infobar.x = pos.x + sz.x * 0.5
+    settings.windows_pos.infobar.y = pos.y + sz.y * 0.5
+
+    local dispMoney = settings.cfg.show_session_only and sessionStats.money or (settings.stats.zarplatas or 0)
+    local dispCrates = settings.cfg.show_session_only and sessionStats.crates or (settings.stats.boxing or 0)
+    local dispTrips = settings.cfg.show_session_only and sessionStats.trips or (settings.stats.reys or 0)
+
+    if settings.cfg.vremena then
+        local stIcon = timerRunning and icon('PLAY') or icon('PAUSE')
+        CenterText(stIcon .. u8(format_clock(elapsedSeconds[0])))
+        imgui.Separator()
+    end
+
+    if settings.cfg.realtime then
+        imgui.Text(icon('CLOCK') .. u8('Р’СЂРµРјСЏ: ') .. os.date('%H:%M:%S'))
+    end
+
+    if settings.cfg.zarplata then
+        local tag = settings.cfg.show_session_only and u8(' (СЃРјРµРЅР°): ') or u8(': ')
+        imgui.Text(icon('CIRCLE_DOLLAR') .. u8('Р”РѕС…РѕРґ') .. tag .. separator(dispMoney) .. '$')
+    end
+
+    if settings.cfg.zarplata_hour then
+        imgui.Text(icon('CHART_LINE') .. u8('Р’ С‡Р°СЃ: ~') .. separator(calcMoneyPerHour()) .. '$/С‡')
+    end
+
+    if settings.cfg.larci then
+        imgui.Text(icon('BOX') .. u8('Р›Р°СЂС†РѕРІ: ') .. tostring(dispCrates) .. u8(' С€С‚.'))
+    end
+
+    if settings.cfg.reisi then
+        imgui.Text(icon('ROAD') .. u8('Р РµР№СЃРѕРІ: ') .. tostring(dispTrips))
+    end
+
+    if settings.cfg.innavigator then
+        imgui.Text(icon('ROUTE') .. u8('РњР°СЂС€СЂСѓС‚: ') .. u8(routeDirection))
+    end
+
+    if settings.cfg.invzvesh then
+        imgui.Text(icon('TRUCK_RAMP_BOX') .. u8('Р’РµСЃС‹: '))
+        imgui.SameLine(0, 0)
+        if weightPassed then
+            ColoredBadge(u8(weightStatus), imgui.ImVec4(0.35, 0.90, 0.45, 1.0))
+        else
+            ColoredBadge(u8(weightStatus), imgui.ImVec4(1.0, 0.45, 0.40, 1.0))
+        end
+    end
+
+    if cruiseActive then
+        imgui.TextColored(imgui.ImVec4(0.35, 0.85, 1.0, 1.0), icon('GAUGE_HIGH') .. u8('РљСЂСѓРёР·: ') .. tostring(cruiseTargetSpeed[0]) .. u8(' РєРј/С‡'))
+    end
+
+    imgui.End()
+end)
+
+---------------------------------------------- [РћРєРЅРѕ 2: РџР°РЅРµР»СЊ Р±С‹СЃС‚СЂС‹С… РєРЅРѕРїРѕРє (HelpBar)] ----------------------------------------------
+imgui.OnFrame(function() return HelpBarWin[0] end, function()
+    local scale = settings.cfg.custom_dpi or 1.0
+    imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.helpbar.x, settings.windows_pos.helpbar.y), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+    imgui.Begin('##TruckHelpBar', HelpBarWin, imgui.WindowFlags.NoResize + imgui.WindowFlags.NoTitleBar + imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoBackground)
+
+    local pos = imgui.GetWindowPos()
+    local sz = imgui.GetWindowSize()
+    settings.windows_pos.helpbar.x = pos.x + sz.x * 0.5
+    settings.windows_pos.helpbar.y = pos.y + sz.y * 0.5
+
+    local btnW = 128 * scale
+    local btnH = 34 * scale
+
+    if settings.knopa.pochinka then
+        if imgui.Button(icon('WRENCH') .. u8'РџРѕС‡РёРЅРёС‚СЊ', imgui.ImVec2(btnW, btnH)) then
+            sampSendChat('/repcar')
+        end
+    end
+
+    if settings.knopa.fillcar then
+        if imgui.Button(icon('GAS_PUMP') .. u8'Р—Р°РїСЂР°РІРёС‚СЊ', imgui.ImVec2(btnW, btnH)) then
+            sampSendChat('/fillcar')
+        end
+    end
+
+    if settings.knopa.key then
+        if imgui.Button(icon('KEY') .. u8'РљР»СЋС‡Рё', imgui.ImVec2(btnW, btnH)) then
+            sampSendChat('/key')
+        end
+    end
+
+    if settings.knopa.dveri then
+        if imgui.Button(icon('DOOR_OPEN') .. u8'Р”РІРµСЂРё', imgui.ImVec2(btnW, btnH)) then
+            sampSendChat('/lock')
+        end
+    end
+
+    if settings.knopa.rejim then
+        if imgui.Button(icon('GAUGE_HIGH') .. u8'Р РµР¶РёРј', imgui.ImVec2(btnW, btnH)) then
+            sampSendChat('/style')
+        end
+    end
+
+    if settings.knopa.domk then
+        if imgui.Button(icon('BLINDS_RAISED') .. u8'Р”РѕРјРєСЂР°С‚', imgui.ImVec2(btnW, btnH)) then
+            sampSendChat('/domkrat')
+        end
+    end
+
+    if settings.knopa.lights then
+        if imgui.Button(icon('LIGHTBULB') .. u8'Р¤Р°СЂС‹', imgui.ImVec2(btnW, btnH)) then
+            sampSendChat('/lights')
+        end
+    end
+
+    if settings.knopa.cruise then
+        local cLabel = cruiseActive and (icon('GAUGE_HIGH') .. u8'РљСЂСѓРёР·: Р’РљР›') or (icon('GAUGE_HIGH') .. u8'РљСЂСѓРёР·: Р’Р«РљР›')
+        if imgui.Button(cLabel, imgui.ImVec2(btnW, btnH)) then
+            toggleCruise()
+        end
+    end
+
+    imgui.End()
+end)
+
+---------------------------------------------- [РћРєРЅРѕ 3: Р“Р»Р°РІРЅРѕРµ РјРµРЅСЋ /db] ----------------------------------------------
+imgui.OnFrame(function() return MainMenu[0] end, function()
+    local scale = settings.cfg.custom_dpi or 1.0
+    local winW = math.min(sizeX * 0.94, 720 * scale)
+    local winH = math.min(sizeY * 0.90, 480 * scale)
+
+    imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+    imgui.SetNextWindowSize(imgui.ImVec2(winW, winH), imgui.Cond.Always)
+
+    imgui.Begin(icon('TRUCK') .. u8'Truck Helper v' .. thisScript().version .. '  |  Mobile & PC', MainMenu, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize)
+
+    local availW = imgui.GetContentRegionAvail().x
+    local navBtnW = (availW - 32 * scale) / 5
+    local navBtnH = 34 * scale
+
+    local tabs = {
+        { id = 1, label = icon('CHART_SIMPLE') .. u8'Р РµР№СЃ Рё HUD' },
+        { id = 2, label = icon('BOOK') .. u8'Р›РѕРіРё Рё Р‘Р”' },
+        { id = 3, label = icon('GAMEPAD') .. u8'РљРЅРѕРїРєРё' },
+        { id = 4, label = icon('SLIDERS') .. u8'РђРІС‚РѕРјР°С‚РёРєР°' },
+        { id = 5, label = icon('CIRCLE_INFO') .. u8'Рћ СЃРєСЂРёРїС‚Рµ' }
+    }
+
+    for i, t in ipairs(tabs) do
+        if i > 1 then imgui.SameLine() end
+        local isSelected = (currentTab == t.id)
+        if not isSelected then
+            imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.18, 0.20, 0.24, 0.85))
+        end
+        if imgui.Button(t.label, imgui.ImVec2(navBtnW, navBtnH)) then
+            currentTab = t.id
+        end
+        if not isSelected then
+            imgui.PopStyleColor()
+        end
+    end
+
+    imgui.Spacing()
+    imgui.BeginChild('##MainContent', imgui.ImVec2(0, 0), true)
+
+    -- Р’РљР›РђР”РљРђ 1: Р Р•Р™РЎ Р РРќР¤РћР‘РђР 
+    if currentTab == 1 then
+        SectionHeader(icon('COINS') .. u8'РЎРІРѕРґРєР° Р·Р°СЂР°Р±РѕС‚РєР° Рё Р»СѓС‚Р°')
+        imgui.Columns(2, '##summary_cols', false)
+        imgui.TextColored(imgui.ImVec4(0.45, 0.85, 1.0, 1.0), u8'РўРµРєСѓС‰Р°СЏ СЃРµСЃСЃРёСЏ (СЃРјРµРЅР°):')
+        imgui.Text(u8'вЂў Р—Р°СЂР°Р±РѕС‚Р°РЅРѕ: $' .. separator(sessionStats.money))
+        imgui.Text(u8'вЂў Р РµР№СЃРѕРІ РІС‹РїРѕР»РЅРµРЅРѕ: ' .. tostring(sessionStats.trips))
+        imgui.Text(u8'вЂў Р’С‹РїР°Р»Рѕ Р»Р°СЂС†РѕРІ: ' .. tostring(sessionStats.crates) .. u8(' С€С‚.'))
+
+        imgui.NextColumn()
+        imgui.TextColored(imgui.ImVec4(0.45, 0.95, 0.55, 1.0), u8'Р—Р° РІСЃС‘ РІСЂРµРјСЏ:')
+        imgui.Text(u8'вЂў Р—Р°СЂР°Р±РѕС‚Р°РЅРѕ: $' .. separator(settings.stats.zarplatas))
+        imgui.Text(u8'вЂў Р РµР№СЃРѕРІ РІС‹РїРѕР»РЅРµРЅРѕ: ' .. tostring(settings.stats.reys))
+        imgui.Text(u8'вЂў Р’С‹РїР°Р»Рѕ Р»Р°СЂС†РѕРІ: ' .. tostring(settings.stats.boxing) .. u8(' С€С‚.'))
+        imgui.Columns(1)
+
+        if settings.stats.crates_detail and next(settings.stats.crates_detail) ~= nil then
+            imgui.Spacing()
+            local detailParts = {}
+            for cName, cCount in pairs(settings.stats.crates_detail) do
+                table.insert(detailParts, cName .. ': ' .. tostring(cCount))
+            end
+            imgui.TextWrapped(u8('Р”РµС‚Р°Р»РёР·Р°С†РёСЏ Р»Р°СЂС†РѕРІ: ' .. table.concat(detailParts, ' | ')))
+        end
+
+        SectionHeader(icon('DESKTOP') .. u8'РќР°СЃС‚СЂРѕР№РєР° РёРЅС„РѕР±Р°СЂР°')
+
+        if imgui.Checkbox(u8'РџРѕРєР°Р·С‹РІР°С‚СЊ РёРЅС„РѕР±Р°СЂ РЅР° СЌРєСЂР°РЅРµ', ui_infobar) then
+            settings.cfg.show_infobar = ui_infobar[0]
+            InfoBarWin[0] = ui_infobar[0]
+            save()
+        end
+        imgui.SameLine()
+        if imgui.Checkbox(u8'Р’ РёРЅС„РѕР±Р°СЂРµ С‚РѕР»СЊРєРѕ С‚РµРєСѓС‰Р°СЏ СЃРµСЃСЃРёСЏ', ui_session_only) then
+            settings.cfg.show_session_only = ui_session_only[0]
+            save()
+        end
+
+        imgui.Columns(2, '##hud_cols', false)
+        if imgui.Checkbox(u8'РЎРµРєСѓРЅРґРѕРјРµСЂ СЂРµР№СЃР°', ui_vremena) then
+            settings.cfg.vremena = ui_vremena[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РўРµРєСѓС‰РµРµ РІСЂРµРјСЏ', ui_realtime) then
+            settings.cfg.realtime = ui_realtime[0]
+            save()
+        end
+        if imgui.Checkbox(u8'Р—Р°СЂР°Р±РѕС‚РѕРє ($)', ui_zarplata) then
+            settings.cfg.zarplata = ui_zarplata[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РџСЂРѕРіРЅРѕР· РґРѕС…РѕРґР° РІ С‡Р°СЃ ($/С‡)', ui_zarplata_hour) then
+            settings.cfg.zarplata_hour = ui_zarplata_hour[0]
+            save()
+        end
+
+        imgui.NextColumn()
+
+        if imgui.Checkbox(u8'РЎС‡С‘С‚С‡РёРє Р»Р°СЂС†РѕРІ', ui_larci) then
+            settings.cfg.larci = ui_larci[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РљРѕР»РёС‡РµСЃС‚РІРѕ СЂРµР№СЃРѕРІ', ui_reisi) then
+            settings.cfg.reisi = ui_reisi[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РќР°РІРёРіР°С‚РѕСЂ РјР°СЂС€СЂСѓС‚Р°', ui_innavigator) then
+            settings.cfg.innavigator = ui_innavigator[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РЎС‚Р°С‚СѓСЃ РІР·РІРµС€РёРІР°РЅРёСЏ', ui_invzvesh) then
+            settings.cfg.invzvesh = ui_invzvesh[0]
+            save()
+        end
+        imgui.Columns(1)
+
+        SectionHeader(icon('STOPWATCH') .. u8'РЈРїСЂР°РІР»РµРЅРёРµ С‚Р°Р№РјРµСЂРѕРј Рё СЃР±СЂРѕСЃ')
+        local actionW = (imgui.GetContentRegionAvail().x - 24 * scale) / 4
+        local actionH = 34 * scale
+
+        if imgui.Button(timerRunning and (icon('PAUSE') .. u8'РџР°СѓР·Р°') or (icon('PLAY') .. u8'РЎС‚Р°СЂС‚'), imgui.ImVec2(actionW, actionH)) then
+            timerRunning = not timerRunning
+        end
+        imgui.SameLine()
+        if imgui.Button(icon('ROTATE_LEFT') .. u8'РўР°Р№РјРµСЂ: 0', imgui.ImVec2(actionW, actionH)) then
+            elapsedSeconds[0] = 0
+            settings.cfg.time = 0
+            timerRunning = false
+            save()
+            msg('РЎРµРєСѓРЅРґРѕРјРµСЂ РѕР±РЅСѓР»С‘РЅ.')
+        end
+        imgui.SameLine()
+        if imgui.Button(icon('BROOM') .. u8'РЎР±СЂРѕСЃ СЃРµСЃСЃРёРё', imgui.ImVec2(actionW, actionH)) then
+            sessionStats.money = 0
+            sessionStats.crates = 0
+            sessionStats.trips = 0
+            sessionStats.crates_detail = {}
+            msg('РЎС‚Р°С‚РёСЃС‚РёРєР° С‚РµРєСѓС‰РµР№ СЃРµСЃСЃРёРё РѕР±РЅСѓР»РµРЅР°!')
+        end
+        imgui.SameLine()
+        if imgui.Button(icon('TRASH_CAN') .. u8'РЎР±СЂРѕСЃ РІСЃРµРіРѕ', imgui.ImVec2(actionW, actionH)) then
+            settings.stats.reys = 0
+            settings.stats.boxing = 0
+            settings.stats.zarplatas = 0
+            settings.stats.crates_detail = {}
+            sessionStats.money = 0
+            sessionStats.crates = 0
+            sessionStats.trips = 0
+            sessionStats.crates_detail = {}
+            save()
+            msg('Р’СЃСЏ СЃС‚Р°С‚РёСЃС‚РёРєР° РїРѕР»РЅРѕСЃС‚СЊСЋ РѕС‡РёС‰РµРЅР°!')
+        end
+
+    -- Р’РљР›РђР”РљРђ 2: Р‘РђР—Рђ Р”РђРќРќР«РҐ, РђРќРђР›РРўРРљРђ РџРћ Р”РќРЇРњ РќР•Р”Р•Р›Р Р Р–РЈР РќРђР› Р Р•Р™РЎРћР’
+    elseif currentTab == 2 then
+        -- Р Р°СЃС‡С‘С‚ СЃСЂРµРґРЅРµР№ РїСЂРёР±С‹Р»Рё Р·Р° СЂРµР№СЃ Рё Р»СѓС‡С€РµРіРѕ РґРЅСЏ РЅРµРґРµР»Рё
+        local totalTripsAll = settings.stats.reys or 0
+        local totalMoneyAll = settings.stats.zarplatas or 0
+        local avgPerTrip = (totalTripsAll > 0) and math.floor(totalMoneyAll / totalTripsAll) or 0
+
+        local bestDayIdx, bestDayMoney = 1, 0
+        for d = 1, 7 do
+            local wdData = historyDB.weekdays[tostring(d)]
+            if wdData and (wdData.money or 0) > bestDayMoney then
+                bestDayMoney = wdData.money
+                bestDayIdx = d
+            end
+        end
+
+        SectionHeader(icon('CHART_COLUMN') .. u8'РђРЅР°Р»РёС‚РёРєР° Рё РїСЂРёР±С‹Р»СЊ РїРѕ РґРЅСЏРј РЅРµРґРµР»Рё')
+
+        imgui.Columns(3, '##analytics_kpi', false)
+        imgui.TextColored(imgui.ImVec4(0.45, 0.85, 1.0, 1.0), u8'РЎСЂРµРґРЅСЏСЏ Р·Р° 1 СЂРµР№СЃ:')
+        imgui.Text('$' .. separator(avgPerTrip))
+        imgui.NextColumn()
+        imgui.TextColored(imgui.ImVec4(0.45, 0.95, 0.55, 1.0), u8'РЎР°РјС‹Р№ РїСЂРёР±С‹Р»СЊРЅС‹Р№ РґРµРЅСЊ:')
+        if bestDayMoney > 0 then
+            imgui.Text(u8(weekdayNames[bestDayIdx]) .. ' ($' .. separator(bestDayMoney) .. ')')
+        else
+            imgui.Text(u8'РќРµС‚ РґР°РЅРЅС‹С…')
+        end
+        imgui.NextColumn()
+        imgui.TextColored(imgui.ImVec4(1.0, 0.80, 0.35, 1.0), u8'Р—Р°РїРёСЃРµР№ РІ Р±Р°Р·Рµ Р»РѕРіРѕРІ:')
+        imgui.Text(tostring(#historyDB.logs) .. u8(' С€С‚.'))
+        imgui.Columns(1)
+
+        imgui.Spacing()
+
+        -- РўР°Р±Р»РёС†Р° РїСЂРёР±С‹Р»Рё РїРѕ РґРЅСЏРј РЅРµРґРµР»Рё (РџРЅ - Р’СЃ)
+        if imgui.BeginTable('##WeekdaysTable', 5, imgui.TableFlags.Borders + imgui.TableFlags.RowBg + imgui.TableFlags.SizingStretchSame) then
+            imgui.TableSetupColumn(u8'Р”РµРЅСЊ РЅРµРґРµР»Рё')
+            imgui.TableSetupColumn(u8'РћР±С‰Р°СЏ РїСЂРёР±С‹Р»СЊ')
+            imgui.TableSetupColumn(u8'Р РµР№СЃРѕРІ')
+            imgui.TableSetupColumn(u8'РЎСЂРµРґРЅСЏСЏ / СЂРµР№СЃ')
+            imgui.TableSetupColumn(u8'Р›Р°СЂС†РѕРІ')
+            imgui.TableHeadersRow()
+
+            local todayIdx = getRuWeekdayIndex(os.time())
+            for d = 1, 7 do
+                local wd = historyDB.weekdays[tostring(d)] or { money = 0, trips = 0, crates = 0 }
+                local dMoney = wd.money or 0
+                local dTrips = wd.trips or 0
+                local dCrates = wd.crates or 0
+                local dAvg = (dTrips > 0) and math.floor(dMoney / dTrips) or 0
+
+                imgui.TableNextRow()
+                imgui.TableNextColumn()
+                if d == todayIdx then
+                    imgui.TextColored(imgui.ImVec4(0.35, 0.90, 0.45, 1.0), u8(weekdayNames[d] .. ' (СЃРµРіРѕРґРЅСЏ)'))
+                else
+                    imgui.Text(u8(weekdayNames[d]))
+                end
+
+                imgui.TableNextColumn()
+                imgui.Text('$' .. separator(dMoney))
+
+                imgui.TableNextColumn()
+                imgui.Text(tostring(dTrips))
+
+                imgui.TableNextColumn()
+                imgui.Text('$' .. separator(dAvg))
+
+                imgui.TableNextColumn()
+                imgui.Text(tostring(dCrates) .. u8(' С€С‚.'))
+            end
+            imgui.EndTable()
+        end
+
+        SectionHeader(icon('CLOCK_ROTATE_LEFT') .. u8'Р–СѓСЂРЅР°Р» СЃРѕР±С‹С‚РёР№ Рё Р·Р°РІРµСЂС€С‘РЅРЅС‹С… СЂРµР№СЃРѕРІ')
+
+        -- РџР°РЅРµР»СЊ С„РёР»СЊС‚СЂРѕРІ Рё РѕС‡РёСЃС‚РєРё Р»РѕРіР°
+        local fBtnW = 86 * scale
+        local fBtnH = 28 * scale
+        local filters = {
+            { id = 1, label = u8'Р’СЃРµ' },
+            { id = 2, label = u8'Р РµР№СЃС‹' },
+            { id = 3, label = u8'Р›Р°СЂС†С‹' }
+        }
+        for i, flt in ipairs(filters) do
+            if i > 1 then imgui.SameLine() end
+            local active = (logFilterType == flt.id)
+            if not active then
+                imgui.PushStyleColor(imgui.Col.Button, imgui.ImVec4(0.18, 0.20, 0.24, 0.85))
+            end
+            if imgui.Button(flt.label, imgui.ImVec2(fBtnW, fBtnH)) then
+                logFilterType = flt.id
+            end
+            if not active then
+                imgui.PopStyleColor()
+            end
+        end
+
+        imgui.SameLine()
+        imgui.PushItemWidth(160 * scale)
+        imgui.InputTextWithHint('##LogSearch', u8'РџРѕРёСЃРє РїРѕ Р»РѕРіСѓ...', logSearchBuf, 64)
+        imgui.PopItemWidth()
+
+        imgui.SameLine()
+        if imgui.Button(icon('TRASH_CAN') .. u8'РћС‡РёСЃС‚РёС‚СЊ Р‘Р”', imgui.ImVec2(115 * scale, fBtnH)) then
+            imgui.OpenPopup('##confirm_clear_db')
+        end
+
+        if imgui.BeginPopupModal('##confirm_clear_db', nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoTitleBar) then
+            CenterText(u8'РћС‡РёСЃС‚РёС‚СЊ РІСЃСЋ РёСЃС‚РѕСЂРёСЋ Р»РѕРіРѕРІ Рё СЃС‚Р°С‚РёСЃС‚РёРєСѓ РїРѕ РґРЅСЏРј РЅРµРґРµР»Рё?')
+            imgui.Spacing()
+            if imgui.Button(u8'РћС‚РјРµРЅР°', imgui.ImVec2(140 * scale, 30 * scale)) then
+                imgui.CloseCurrentPopup()
+            end
+            imgui.SameLine()
+            if imgui.Button(u8'РћС‡РёСЃС‚РёС‚СЊ Р‘Р”', imgui.ImVec2(140 * scale, 30 * scale)) then
+                historyDB.logs = {}
+                tripsDB = {}
+                cratesDB = {}
+                for d = 1, 7 do
+                    historyDB.weekdays[tostring(d)] = { money = 0, trips = 0, crates = 0 }
+                end
+                save_history_db()
+                msg('Р‘Р°Р·Р° РґР°РЅРЅС‹С… Р»РѕРіРѕРІ Рё СЃС‚Р°С‚РёСЃС‚РёРєРё РїРѕ РґРЅСЏРј РѕС‡РёС‰РµРЅР°!')
+                imgui.CloseCurrentPopup()
+            end
+            imgui.EndPopup()
+        end
+
+        imgui.Spacing()
+
+        -- РџСЂРѕРєСЂСѓС‡РёРІР°РµРјР°СЏ РѕР±Р»Р°СЃС‚СЊ Р»РѕРіРѕРІ СЃ С‚РѕС‡РЅС‹Рј РІСЂРµРјРµРЅРµРј РґРѕ СЃРµРєСѓРЅРґС‹ РІ РЅР°С‡Р°Р»Рµ РєР°Р¶РґРѕРіРѕ СЃРѕРѕР±С‰РµРЅРёСЏ
+        imgui.BeginChild('##LogsScrollRegion', imgui.ImVec2(0, 155 * scale), true)
+        local searchQuery = ffi.string(logSearchBuf):lower()
+        local shownCount = 0
+
+        for _, entry in ipairs(historyDB.logs) do
+            local passType = true
+            if logFilterType == 2 and entry.type ~= 'trip' then
+                passType = false
+            elseif logFilterType == 3 and entry.type ~= 'crate' and (entry.items == nil or entry.items == '' or entry.items == 'Р‘РµР· Р»Р°СЂС†РѕРІ') then
+                passType = false
+            end
+
+            local wdShort = weekdayShort[entry.weekday or 1] or ''
+            local prefix = string.format('[%s | %s %s] ', entry.time or '00:00:00', entry.date or '', wdShort)
+            local fullLine = prefix .. (entry.text or '')
+
+            local passSearch = true
+            if #searchQuery > 0 then
+                if not u8(fullLine):lower():find(searchQuery, 1, true) then
+                    passSearch = false
+                end
+            end
+
+            if passType and passSearch then
+                shownCount = shownCount + 1
+                local timeColor = imgui.ImVec4(0.55, 0.80, 1.0, 1.0)
+                local textColor = imgui.ImVec4(0.95, 0.95, 0.95, 1.0)
+
+                if entry.type == 'trip' then
+                    textColor = imgui.ImVec4(0.45, 0.95, 0.55, 1.0)
+                elseif entry.type == 'crate' then
+                    textColor = imgui.ImVec4(1.0, 0.82, 0.35, 1.0)
+                elseif entry.type == 'bonus' then
+                    textColor = imgui.ImVec4(0.45, 0.88, 1.0, 1.0)
+                end
+
+                imgui.TextColored(timeColor, u8(prefix))
+                imgui.SameLine(0, 0)
+                imgui.TextColored(textColor, u8(entry.text or ''))
+            end
+        end
+
+        if shownCount == 0 then
+            CenterText(u8'Р—Р°РїРёСЃРё РІ Р»РѕРіРµ РѕС‚СЃСѓС‚СЃС‚РІСѓСЋС‚. Р—Р°РІРµСЂС€РёС‚Рµ СЂРµР№СЃ, С‡С‚РѕР±С‹ СѓРІРёРґРµС‚СЊ СЃС‚Р°С‚РёСЃС‚РёРєСѓ.')
+        end
+
+        imgui.EndChild()
+
+    -- Р’РљР›РђР”РљРђ 3: Р‘Р«РЎРўР Р«Р• РљРќРћРџРљР (Р”Р›РЇ РўР•Р›Р•Р¤РћРќРђ)
+    elseif currentTab == 3 then
+        SectionHeader(icon('MOBILE_SCREEN') .. u8'РЎРµРЅСЃРѕСЂРЅР°СЏ РїР°РЅРµР»СЊ Р±С‹СЃС‚СЂС‹С… РєРѕРјР°РЅРґ')
+
+        if imgui.Checkbox(u8'РџРѕРєР°Р·С‹РІР°С‚СЊ РїР°РЅРµР»СЊ РєРЅРѕРїРѕРє РЅР° СЌРєСЂР°РЅРµ', ui_helpbar) then
+            settings.cfg.show_helpbar = ui_helpbar[0]
+            HelpBarWin[0] = ui_helpbar[0]
+            save()
+        end
+        imgui.Spacing()
+
+        imgui.Columns(2, '##btn_cols', false)
+        if imgui.Checkbox(u8'РљРЅРѕРїРєР° [ РџРѕС‡РёРЅРєР° /repcar ]', ui_btn_pochinka) then
+            settings.knopa.pochinka = ui_btn_pochinka[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РљРЅРѕРїРєР° [ Р—Р°РїСЂР°РІРєР° /fillcar ]', ui_btn_fillcar) then
+            settings.knopa.fillcar = ui_btn_fillcar[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РљРЅРѕРїРєР° [ РљР»СЋС‡Рё /key ]', ui_btn_key) then
+            settings.knopa.key = ui_btn_key[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РљРЅРѕРїРєР° [ Р”РІРµСЂРё /lock ]', ui_btn_dveri) then
+            settings.knopa.dveri = ui_btn_dveri[0]
+            save()
+        end
+
+        imgui.NextColumn()
+
+        if imgui.Checkbox(u8'РљРЅРѕРїРєР° [ Р РµР¶РёРј /style ]', ui_btn_rejim) then
+            settings.knopa.rejim = ui_btn_rejim[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РљРЅРѕРїРєР° [ Р”РѕРјРєСЂР°С‚ /domkrat ]', ui_btn_domk) then
+            settings.knopa.domk = ui_btn_domk[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РљРЅРѕРїРєР° [ Р¤Р°СЂС‹ /lights ]', ui_btn_lights) then
+            settings.knopa.lights = ui_btn_lights[0]
+            save()
+        end
+        if imgui.Checkbox(u8'РљРЅРѕРїРєР° [ РљСЂСѓРёР·-РєРѕРЅС‚СЂРѕР»СЊ ]', ui_btn_cruise) then
+            settings.knopa.cruise = ui_btn_cruise[0]
+            save()
+        end
+        imgui.Columns(1)
+
+    -- Р’РљР›РђР”РљРђ 4: РђР’РўРћРњРђРўРР—РђР¦РРЇ Р РРќРўР•Р Р¤Р•Р™РЎ
+    elseif currentTab == 4 then
+        SectionHeader(icon('BOLT') .. u8'РџРѕРјРѕС‰РЅРёРє РІ РґРѕСЂРѕРіРµ')
+
+        if imgui.Checkbox(u8'РђРІС‚Рѕ-РїСЂРѕРїСѓСЃРє РґРёР°Р»РѕРіРѕРІ РґР°Р»СЊРЅРѕР±РѕР№С‰РёРєР°', ui_skipdialogi) then
+            settings.cfg.skipdialogi = ui_skipdialogi[0]
+            save()
+            msg('РђРІС‚Рѕ-РїСЂРѕРїСѓСЃРє РґРёР°Р»РѕРіРѕРІ ' .. (ui_skipdialogi[0] and 'РІРєР»СЋС‡С‘РЅ.' or 'РІС‹РєР»СЋС‡РµРЅ.'))
+        end
+
+        if imgui.Checkbox(u8'РђРІС‚Рѕ-РІРєР»СЋС‡РµРЅРёРµ РґРІРёРіР°С‚РµР»СЏ Рё С„Р°СЂ РїСЂРё РїРѕСЃР°РґРєРµ', ui_auto_engine) then
+            settings.cfg.auto_engine_lights = ui_auto_engine[0]
+            save()
+        end
+
+        imgui.PushItemWidth(220 * scale)
+        if imgui.SliderInt(u8'Р›РёРјРёС‚ РєСЂСѓРёР·-РєРѕРЅС‚СЂРѕР»СЏ (РєРј/С‡)', cruiseTargetSpeed, 40, 160) then
+            settings.cfg.cruise_speed = cruiseTargetSpeed[0]
+            save()
+        end
+        imgui.PopItemWidth()
+
+        SectionHeader(icon('PALETTE') .. u8'Р’РЅРµС€РЅРёР№ РІРёРґ Рё РјР°СЃС€С‚Р°Р± (Mobile UI)')
+
+        if imgui.ColorEdit3(u8'РђРєС†РµРЅС‚РЅС‹Р№ С†РІРµС‚ (MoonMonet)', mmcolor, imgui.ColorEditFlags.NoInputs) then
+            local r, g, b = math.floor(mmcolor[0] * 255), math.floor(mmcolor[1] * 255), math.floor(mmcolor[2] * 255)
+            settings.theme.moonmonet = join_argb(0, r, g, b)
+            save()
+            apply_theme()
+        end
+
+        imgui.PushItemWidth(220 * scale)
+        if imgui.SliderInt(u8'РќРµРїСЂРѕР·СЂР°С‡РЅРѕСЃС‚СЊ РѕРєРѕРЅ (%)', ui_transparent, 40, 100) then
+            settings.cfg.transparent = ui_transparent[0]
+            save()
+            apply_theme()
+        end
+        if imgui.SliderFloat(u8'РњР°СЃС€С‚Р°Р± РёРЅС‚РµСЂС„РµР№СЃР° (DPI)', ui_dpi, 0.7, 2.5, '%.2f') then
+            settings.cfg.custom_dpi = tonumber(string.format('%.2f', ui_dpi[0]))
+            save()
+            apply_theme()
+        end
+        imgui.PopItemWidth()
+
+        if imgui.Button(icon('ARROWS_ROTATE') .. u8'РЎР±СЂРѕСЃРёС‚СЊ РїРѕР·РёС†РёРё РѕРєРѕРЅ РЅР° СЌРєСЂР°РЅРµ', imgui.ImVec2(260 * scale, 30 * scale)) then
+            settings.windows_pos.infobar = { x = sizeX * 0.82, y = sizeY * 0.35 }
+            settings.windows_pos.helpbar = { x = sizeX * 0.88, y = sizeY * 0.65 }
+            save()
+            msg('РџРѕР·РёС†РёРё РѕРєРѕРЅ СЃР±СЂРѕС€РµРЅС‹! РџРµСЂРµР·Р°РіСЂСѓР·РёС‚Рµ СЃРєСЂРёРїС‚ РґР»СЏ РїСЂРёРјРµРЅРµРЅРёСЏ.')
+        end
+
+    -- Р’РљР›РђР”РљРђ 5: РРќР¤РћР РњРђР¦РРЇ Р РЈРџР РђР’Р›Р•РќРР• РЎРљР РРџРўРћРњ
+    elseif currentTab == 5 then
+        SectionHeader(icon('CIRCLE_INFO') .. u8'РРЅС„РѕСЂРјР°С†РёСЏ Рѕ СЃРєСЂРёРїС‚Рµ')
+        imgui.Text(icon('USER') .. u8'РђРІС‚РѕСЂС‹: KJ // Likuur')
+        imgui.Text(icon('CODE_BRANCH') .. u8'Р’РµСЂСЃРёСЏ: ' .. thisScript().version .. (IS_MOBILE and ' (MonetLoader Android)' or ' (MoonLoader PC)'))
+        imgui.Text(icon('TERMINAL') .. u8'РљРѕРјР°РЅРґС‹: /db вЂ” РјРµРЅСЋ, /calc [РїСЂРёРјРµСЂ] вЂ” РєР°Р»СЊРєСѓР»СЏС‚РѕСЂ, /cc вЂ” РєСЂСѓРёР·')
+        imgui.Spacing()
+
+        if imgui.SmallButton(icon('PAPER_PLANE') .. u8'Telegram С‚РµС….РїРѕРґРґРµСЂР¶РєРё') then
+            openLink('https://t.me/Jake_S2')
+        end
+        imgui.SameLine()
+        if imgui.SmallButton(icon('GLOBE') .. u8'РўРµРјР° РЅР° BlastHack') then
+            openLink('https://www.blast.hk/threads/217684/')
+        end
+
+        SectionHeader(icon('POWER_OFF') .. u8'РЈРїСЂР°РІР»РµРЅРёРµ СЃРєСЂРёРїС‚РѕРј')
+        local sysW = (imgui.GetContentRegionAvail().x - 16 * scale) / 3
+        local sysH = 34 * scale
+
+        if imgui.Button(icon('ROTATE_RIGHT') .. u8'РџРµСЂРµР·Р°РіСЂСѓР·РёС‚СЊ', imgui.ImVec2(sysW, sysH)) then
+            reload_script = true
+            thisScript():reload()
+        end
+        imgui.SameLine()
+        if imgui.Button(icon('CLOUD_ARROW_DOWN') .. u8'РћР±РЅРѕРІР»РµРЅРёСЏ', imgui.ImVec2(sysW, sysH)) then
+            msg('РџСЂРѕРІРµСЂРєР° РѕР±РЅРѕРІР»РµРЅРёР№...')
+            check_update()
+        end
+        imgui.SameLine()
+        if imgui.Button(icon('POWER_OFF') .. u8'Р’С‹РєР»СЋС‡РёС‚СЊ', imgui.ImVec2(sysW, sysH)) then
+            imgui.OpenPopup('##confirm_unload')
+        end
+
+        if imgui.BeginPopupModal('##confirm_unload', nil, imgui.WindowFlags.AlwaysAutoResize + imgui.WindowFlags.NoTitleBar) then
+            CenterText(u8'Р’С‹ РґРµР№СЃС‚РІРёС‚РµР»СЊРЅРѕ С…РѕС‚РёС‚Рµ РІС‹РіСЂСѓР·РёС‚СЊ Truck Helper?')
+            imgui.Spacing()
+            if imgui.Button(u8'РћС‚РјРµРЅР°', imgui.ImVec2(140 * scale, 30 * scale)) then
+                imgui.CloseCurrentPopup()
+            end
+            imgui.SameLine()
+            if imgui.Button(u8'Р’С‹РіСЂСѓР·РёС‚СЊ', imgui.ImVec2(140 * scale, 30 * scale)) then
+                reload_script = true
+                msg('РҐРµР»РїРµСЂ РІС‹РіСЂСѓР¶РµРЅ.')
+                thisScript():unload()
+            end
+            imgui.EndPopup()
+        end
+    end
+
+    imgui.EndChild()
+    imgui.End()
+end)
+
+---------------------------------------------- [РћРєРЅРѕ 4: РћРїРѕРІРµС‰РµРЅРёРµ РѕР± РѕР±РЅРѕРІР»РµРЅРёРё] ----------------------------------------------
+imgui.OnFrame(function() return FoundUpdateWin[0] end, function()
+    local scale = settings.cfg.custom_dpi or 1.0
+    imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+    imgui.Begin(icon('CIRCLE_INFO') .. u8'Р”РѕСЃС‚СѓРїРЅРѕ РѕР±РЅРѕРІР»РµРЅРёРµ##update', FoundUpdateWin, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize + imgui.WindowFlags.AlwaysAutoResize)
+    CenterText(u8'РЈСЃС‚Р°РЅРѕРІР»РµРЅР° РІРµСЂСЃРёСЏ: ' .. tostring(thisScript().version) .. '  |  РќРѕРІР°СЏ РІРµСЂСЃРёСЏ: ' .. updateVer)
+    imgui.Separator()
+    imgui.Text(u8(updateInfoText))
+    imgui.Separator()
+    if imgui.Button(icon('CIRCLE_XMARK') .. u8'РџРѕР·Р¶Рµ', imgui.ImVec2(180 * scale, 32 * scale)) then
+        FoundUpdateWin[0] = false
+    end
+    imgui.SameLine()
+    if imgui.Button(icon('DOWNLOAD') .. u8'РћР±РЅРѕРІРёС‚СЊ СЃРµР№С‡Р°СЃ', imgui.ImVec2(180 * scale, 32 * scale)) then
+        download_helper = true
+        downloadFileFromUrlToPath(updateUrl, pathHelper)
+        FoundUpdateWin[0] = false
+    end
+    imgui.End()
+end)
+
+---------------------------------------------- [РљСЂСѓРёР·-РєРѕРЅС‚СЂРѕР»СЊ Рё Р°РІС‚Рѕ-Р·Р°РїСѓСЃРє] ----------------------------------------------
+function toggleCruise()
+    if not isCharInAnyCar(PLAYER_PED) then
+        msg('Р’С‹ РґРѕР»Р¶РЅС‹ РЅР°С…РѕРґРёС‚СЊСЃСЏ Р·Р° СЂСѓР»С‘Рј С‚СЂР°РЅСЃРїРѕСЂС‚Р°!')
+        return
+    end
+    local car = storeCarCharIsInNoSave(PLAYER_PED)
+    if getDriverOfCar(car) ~= PLAYER_PED then
+        msg('Р’С‹ РЅРµ РІРѕРґРёС‚РµР»СЊ СЌС‚РѕРіРѕ С‚СЂР°РЅСЃРїРѕСЂС‚Р°!')
+        return
+    end
+    cruiseActive = not cruiseActive
+    if cruiseActive then
+        setCarCruiseSpeed(car, cruiseTargetSpeed[0] / 3.6)
+        msg('РљСЂСѓРёР·-РєРѕРЅС‚СЂРѕР»СЊ РІРєР»СЋС‡С‘РЅ (' .. themeCache.hex .. cruiseTargetSpeed[0] .. ' РєРј/С‡{FFFFFF}).')
+    else
+        setCarCruiseSpeed(car, 0.0)
+        msg('РљСЂСѓРёР·-РєРѕРЅС‚СЂРѕР»СЊ РІС‹РєР»СЋС‡РµРЅ.')
+    end
+end
+
+---------------------------------------------- [Р“Р»Р°РІРЅС‹Р№ С†РёРєР»] ----------------------------------------------
+function main()
+    if not isSampfuncsLoaded() or not isSampLoaded() then return end
+    while not isSampAvailable() do wait(100) end
+    while not sampIsLocalPlayerSpawned() do wait(100) end
+
+    sampRegisterChatCommand('db', function()
+        MainMenu[0] = not MainMenu[0]
+    end)
+
+    sampRegisterChatCommand('cc', function(arg)
+        local spd = tonumber(arg)
+        if spd and spd >= 20 and spd <= 200 then
+            cruiseTargetSpeed[0] = spd
+            settings.cfg.cruise_speed = spd
+            save()
+        end
+        toggleCruise()
+    end)
+
+    sampRegisterChatCommand('calc', function(arg)
+        if not arg or #arg == 0 then
+            return msg('РСЃРїРѕР»СЊР·РѕРІР°РЅРёРµ: ' .. themeCache.hex .. '/calc [РїСЂРёРјРµСЂ] {FFFFFF}(РЅР°РїСЂРёРјРµСЂ: /calc 450000 * 5)')
+        end
+        local res = safeEvalMath(arg)
+        if res then
+            msg(arg .. ' = ' .. themeCache.hex .. separator(res) .. (res % 1 ~= 0 and string.format(' (%.2f)', res) or ''))
+        else
+            msg('{FF5252}РќРµРєРѕСЂСЂРµРєС‚РЅРѕРµ РјР°С‚РµРјР°С‚РёС‡РµСЃРєРѕРµ РІС‹СЂР°Р¶РµРЅРёРµ!')
+        end
+    end)
+
+    -- РўР°Р№РјРµСЂ СЂРµР№СЃР° (СЃРѕС…СЂР°РЅСЏРµС‚ СЂР°Р· РІ 15 СЃРµРєСѓРЅРґ)
+    lua_thread.create(function()
+        while true do
+            wait(1000)
+            if timerRunning then
+                elapsedSeconds[0] = elapsedSeconds[0] + 1
+                settings.cfg.time = elapsedSeconds[0]
+                if (os.clock() - lastSaveClock) >= 15 then
+                    save()
+                    lastSaveClock = os.clock()
+                end
+            end
+        end
+    end)
+
+    -- Р¤РѕРЅРѕРІС‹Р№ РєРѕРЅС‚СЂРѕР»СЊ С‚СЂР°РЅСЃРїРѕСЂС‚Р°
+    local wasInCar = false
+    lua_thread.create(function()
+        while true do
+            wait(250)
+            local inCar = isCharInAnyCar(PLAYER_PED)
+            if inCar then
+                local car = storeCarCharIsInNoSave(PLAYER_PED)
+                if getDriverOfCar(car) == PLAYER_PED then
+                    if not wasInCar and settings.cfg.auto_engine_lights then
+                        wait(400)
+                        if not isCarEngineOn(car) then
+                            sampSendChat('/engine')
+                        end
+                        wait(300)
+                        sampSendChat('/lights')
+                    end
+                    if cruiseActive then
+                        if not isCarEngineOn(car) then
+                            cruiseActive = false
+                            msg('РљСЂСѓРёР·-РєРѕРЅС‚СЂРѕР»СЊ РѕС‚РєР»СЋС‡С‘РЅ: РґРІРёРіР°С‚РµР»СЊ Р·Р°РіР»СѓС€РµРЅ.')
+                        else
+                            setCarCruiseSpeed(car, cruiseTargetSpeed[0] / 3.6)
+                        end
+                    end
+                end
+            else
+                if cruiseActive then
+                    cruiseActive = false
+                end
+            end
+            wasInCar = inCar
+        end
+    end)
+
+    msg('Р—Р°РіСЂСѓР·РєР° СѓСЃРїРµС€РЅРѕ Р·Р°РІРµСЂС€РµРЅР°! РћС‚РєСЂС‹С‚СЊ РјРµРЅСЋ: ' .. themeCache.hex .. '/db')
+    check_update()
+
+    wait(-1)
+end
 
 function onScriptTerminate(script, game_quit)
-    if script == thisScript() and not game_quit and not reload_script then
-		sampAddChatMessage('[Truck Helper] {ffffff}Произошла неизвестная ошибка, хелпер приостановил свою работу!',message_color)
-		end
-	end
-end 
+    if script == thisScript() then
+        flushCompletedTrip()
+        save()
+        save_history_db()
+        if not game_quit and not reload_script then
+            print('[Truck Helper] РЎРєСЂРёРїС‚ Р±С‹Р» РЅРµРѕР¶РёРґР°РЅРЅРѕ РѕСЃС‚Р°РЅРѕРІР»РµРЅ.')
+        end
+    end
+end
