@@ -286,6 +286,7 @@ local updateUrl, updateVer, updateInfoText = '', '', ''
 local MainMenu = new.bool(false)
 local InfoBarWin = new.bool(settings.cfg.show_infobar)
 local HelpBarWin = new.bool(settings.cfg.show_helpbar)
+local resetMainMenuPos = false
 local FoundUpdateWin = new.bool(false)
 
 local ui_infobar = new.bool(settings.cfg.show_infobar)
@@ -1268,10 +1269,17 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
     local winW = math.min(sizeX * 0.94, 720 * scale)
     local winH = math.min(sizeY * 0.90, 480 * scale)
 
-    imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.FirstUseEver, imgui.ImVec2(0.5, 0.5))
+    local menuCond = resetMainMenuPos and imgui.Cond.Always or imgui.Cond.FirstUseEver
+    imgui.SetNextWindowPos(imgui.ImVec2(settings.windows_pos.mainmenu.x, settings.windows_pos.mainmenu.y), menuCond, imgui.ImVec2(0.5, 0.5))
     imgui.SetNextWindowSize(imgui.ImVec2(winW, winH), imgui.Cond.Always)
+    resetMainMenuPos = false
 
     imgui.Begin(icon('TRUCK') .. u8'Truck Helper ' .. icon('TRUCK'), MainMenu, imgui.WindowFlags.NoCollapse + imgui.WindowFlags.NoResize)
+
+    local mPos = imgui.GetWindowPos()
+    local mSz = imgui.GetWindowSize()
+    settings.windows_pos.mainmenu.x = mPos.x + mSz.x * 0.5
+    settings.windows_pos.mainmenu.y = mPos.y + mSz.y * 0.5
 
     local availW = imgui.GetContentRegionAvail().x
     local navBtnW = (availW - 28 * scale) / 5
@@ -1692,20 +1700,11 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
         imgui.Text(icon('GAUGE_HIGH') .. u8'Адаптивный круиз-контроль по GPS (/dbcruise):')
         imgui.TextDisabled(u8'Введите /dbcruise или нажмите кнопку "Круиз", затем поставьте метку на карте — авто само доедет по дорогам.')
 
-        imgui.Spacing()
-        imgui.Separator()
-        imgui.Spacing()
 
-        if imgui.Button(icon('ARROWS_ROTATE') .. u8'Сбросить позиции окон инфобара и кнопок', imgui.ImVec2(310 * scale, 34 * scale)) then
-            settings.windows_pos.infobar = { x = sizeX * 0.82, y = sizeY * 0.35 }
-            settings.windows_pos.helpbar = { x = sizeX * 0.88, y = sizeY * 0.65 }
-            save()
-            msg('Позиции окон сброшены! Перезагрузите скрипт для применения.')
-        end
         imgui.EndChild()
 
     elseif currentTab == 5 then
-        local infoBlockH = 138 * scale
+        local infoBlockH = 126 * scale
         if imgui.BeginChild('##AboutInfoBlock', imgui.ImVec2(0, infoBlockH), true) then
             CenterText(icon('CIRCLE_INFO') .. u8'Дополнительная информация о хелпере ' .. icon('CIRCLE_INFO'))
             imgui.Separator()
@@ -1733,7 +1732,7 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
 
         imgui.Spacing()
 
-        local uiBlockH = 152 * scale
+        local uiBlockH = 142 * scale
         if imgui.BeginChild('##AboutUiBlock', imgui.ImVec2(0, uiBlockH), true) then
             CenterText(icon('PALETTE') .. u8'Настройки интерфейса ' .. icon('PALETTE'))
             imgui.Separator()
@@ -1854,8 +1853,9 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
 
         imgui.Spacing()
 
-        local sysW = (imgui.GetContentRegionAvail().x - 14 * scale) / 3
-        local sysH = 34 * scale
+        local availSysW = imgui.GetContentRegionAvail().x
+        local sysW = (availSysW - 14 * scale) / 3
+        local sysH = 32 * scale
 
         if imgui.Button(icon('ROTATE_RIGHT') .. u8'Перезагрузить', imgui.ImVec2(sysW, sysH)) then
             reload_script = true
@@ -1869,6 +1869,22 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
         imgui.SameLine()
         if imgui.Button(icon('POWER_OFF') .. u8'Отключить хелпер', imgui.ImVec2(sysW, sysH)) then
             imgui.OpenPopup('##confirm_unload')
+        end
+
+        imgui.Spacing()
+        if imgui.Button(icon('ARROWS_ROTATE') .. u8'Сбросить позицию и размер окна хелпера', imgui.ImVec2(availSysW, 30 * scale)) then
+            settings.windows_pos.mainmenu = { x = sizeX * 0.50, y = sizeY * 0.50 }
+            settings.cfg.custom_dpi = calcDefaultDpi()
+            settings.cfg.autofind_dpi = true
+            ui_dpi[0] = settings.cfg.custom_dpi
+            resetMainMenuPos = true
+            save()
+            msg('Позиция и размер окна хелпера сброшены до стандартных! Перезагрузка...')
+            reload_script = true
+            lua_thread.create(function()
+                wait(200)
+                thisScript():reload()
+            end)
         end
 
         imgui.SetNextWindowPos(imgui.ImVec2(sizeX * 0.5, sizeY * 0.5), imgui.Cond.Always, imgui.ImVec2(0.5, 0.5))
