@@ -1,6 +1,6 @@
 script_name("Truck Helper")
 script_author("AxelDevv")
-script_version("3.3")
+script_version("3.4")
 
 require('lib.moonloader')
 local encoding = require('encoding')
@@ -77,7 +77,6 @@ local default_settings = {
         show_helpbar = true,
         show_session_only = false,
         auto_engine_lights = false,
-        cruise_speed = 90,
         custom_dpi = DPI,
         autofind_dpi = false,
         transparent = 85
@@ -101,7 +100,7 @@ local default_settings = {
         rejim = true,
         domk = true,
         lights = true,
-        cruise = true
+        lights = true
     },
     windows_pos = {
         infobar = { x = sizeX * 0.82, y = sizeY * 0.35 },
@@ -194,7 +193,10 @@ function save()
     return writeJsonDb(pathSettings, settings)
 end
 
-function save_history_db()
+local lastDbSaveClock = 0
+local dbDirty = false
+
+function save_history_db(force)
     while #historyDB.logs > 500 do
         table.remove(historyDB.logs)
     end
@@ -204,6 +206,13 @@ function save_history_db()
     while #cratesDB > 500 do
         table.remove(cratesDB)
     end
+    dbDirty = true
+    local nowClock = os.clock()
+    if not force and (nowClock - lastDbSaveClock) < 2.0 then
+        return true
+    end
+    lastDbSaveClock = nowClock
+    dbDirty = false
     local ok1 = writeJsonDb(pathLogs, historyDB.logs)
     local ok2 = writeJsonDb(pathWeekdays, historyDB.weekdays)
     local ok3 = writeJsonDb(pathTrips, tripsDB)
@@ -247,7 +256,7 @@ function load_history_db()
     tripsDB = readJsonDb(pathTrips) or {}
     cratesDB = readJsonDb(pathCrates) or {}
 
-    save_history_db()
+    save_history_db(true)
 end
 
 load_settings()
@@ -313,7 +322,6 @@ local ui_btn_dveri = new.bool(settings.knopa.dveri)
 local ui_btn_rejim = new.bool(settings.knopa.rejim)
 local ui_btn_domk = new.bool(settings.knopa.domk)
 local ui_btn_lights = new.bool(settings.knopa.lights)
-local ui_btn_cruise = new.bool(settings.knopa.cruise)
 
 local logFilterType = 1
 local logSearchBuf = new.char[64]('')
@@ -339,11 +347,6 @@ local routeDirection = 'Ожидание рейса'
 local onActiveShift = false
 local timerRunning = false
 local elapsedSeconds = new.int(settings.cfg.time or 0)
-local CruiseControl = {
-    active = false,
-    wait_point = false,
-    point = { x = 0, y = 0, z = 0 }
-}
 local lastSaveClock = os.clock()
 
 local themeCache = {
@@ -412,7 +415,11 @@ end
 
 local function parseMoney(rawStr)
     if not rawStr then return 0 end
-    local digits = rawStr:gsub('[^%d]', '')
+    local s = tostring(rawStr):gsub('%s+', '')
+    -- If decimal separator is used like 1234.56 or 1234,56 with 2 trailing digits
+    local mainPart = s:match('^([%d%.,]+)') or s
+    mainPart = mainPart:gsub('[,%.]%d%d$', '')
+    local digits = mainPart:gsub('[^%d]', '')
     return tonumber(digits) or 0
 end
 
@@ -445,7 +452,7 @@ local function addLogEntry(entryType, summaryText, moneyAmount, routeName, items
     elseif entryType == 'crate' then
         table.insert(cratesDB, 1, entry)
     end
-    save_history_db()
+    save_history_db(true)
 end
 
 local function recordWeekdayStats(moneyDelta, tripsDelta, cratesDelta)
@@ -457,7 +464,7 @@ local function recordWeekdayStats(moneyDelta, tripsDelta, cratesDelta)
     wd.money = (wd.money or 0) + (moneyDelta or 0)
     wd.trips = (wd.trips or 0) + (tripsDelta or 0)
     wd.crates = (wd.crates or 0) + (cratesDelta or 0)
-    save_history_db()
+    save_history_db(true)
 end
 
 local function addMoneyStat(amount)
@@ -967,7 +974,8 @@ function sampev.onServerMessage(color, text)
         end
     end
 
-    local rawSalary = cleanText:match('Ваша зарплата за рейс:%s*%$([%d%.,%s]+)')
+    local rawSalary = cleanText:match('[Вв]аша зарплата за рейс:%s*[%$₽]?%s*([%d%.,%s]+)')
+        or cleanText:match('Зарплата за рейс:%s*[%$₽]?%s*([%d%.,%s]+)')
     if rawSalary then
         if currentTripBuffer.active then
             flushCompletedTrip()
@@ -986,7 +994,7 @@ function sampev.onServerMessage(color, text)
         currentTripBuffer.crates = {}
 
         lua_thread.create(function()
-            wait(1500)
+            wait(1200)
             flushCompletedTrip()
         end)
 
@@ -994,32 +1002,39 @@ function sampev.onServerMessage(color, text)
         weightPassed = false
         routeDirection = 'Рейс завершён'
         save()
+        save_history_db(true)
         show_arz_notify('info', 'Рейс #' .. sessionStats.trips .. ' завершён', 'Заработано: $' .. separator(num), 2800)
     end
 
-    local rawFam = cleanText:match('Благодаря улучшениям вашей семьи вы получаете дополнительную зарплату:%s*%$([%d%.,%s]+)')
+    local rawFam = cleanText:match('дополнительную зарплату:%s*[%$₽]?%s*([%d%.,%s]+)')
+        or cleanText:match('семейный бонус:%s*[%$₽]?%s*([%d%.,%s]+)')
     if rawFam then
         local num = parseMoney(rawFam)
-        addMoneyStat(num)
-        save()
-        if currentTripBuffer.active then
-            currentTripBuffer.bonusSalary = currentTripBuffer.bonusSalary + num
-        else
-            addLogEntry('bonus', 'Семейный бонус к зарплате: +$' .. separator(num), num, routeDirection, '')
+        if num > 0 then
+            addMoneyStat(num)
+            save()
+            if currentTripBuffer.active then
+                currentTripBuffer.bonusSalary = currentTripBuffer.bonusSalary + num
+            else
+                addLogEntry('bonus', 'Семейный бонус к зарплате: +$' .. separator(num), num, routeDirection, '')
+            end
         end
     end
 
-    local rawBonus = cleanText:match('Дополнительная премия за рейс:%s*%$([%d%.,%s]+)')
-        or cleanText:match('Бонус за навык дальнобойщика:%s*%$([%d%.,%s]+)')
-        or cleanText:match('Вы получили премию:%s*%$([%d%.,%s]+)')
+    local rawBonus = cleanText:match('[Дд]ополнительная премия за рейс:%s*[%$₽]?%s*([%d%.,%s]+)')
+        or cleanText:match('[Бб]онус за навык дальнобойщика:%s*[%$₽]?%s*([%d%.,%s]+)')
+        or cleanText:match('[Вв]ы получили премию:%s*[%$₽]?%s*([%d%.,%s]+)')
+        or cleanText:match('[Пп]ремия за рейс:%s*[%$₽]?%s*([%d%.,%s]+)')
     if rawBonus then
         local num = parseMoney(rawBonus)
-        addMoneyStat(num)
-        save()
-        if currentTripBuffer.active then
-            currentTripBuffer.bonusSalary = currentTripBuffer.bonusSalary + num
-        else
-            addLogEntry('bonus', 'Дополнительная премия за рейс: +$' .. separator(num), num, routeDirection, '')
+        if num > 0 then
+            addMoneyStat(num)
+            save()
+            if currentTripBuffer.active then
+                currentTripBuffer.bonusSalary = currentTripBuffer.bonusSalary + num
+            else
+                addLogEntry('bonus', 'Дополнительная премия за рейс: +$' .. separator(num), num, routeDirection, '')
+            end
         end
     end
 
@@ -1068,11 +1083,6 @@ function sampev.onDisplayGameText(style, time, text)
     end
 end
 
-function sampev.onTogglePlayerControllable(controllable)
-    if CruiseControl.active and not controllable then
-        stopCruiseControl()
-    end
-end
 
 imgui.OnInitialize(function()
     imgui.GetIO().IniFilename = nil
@@ -1187,11 +1197,6 @@ imgui.OnFrame(function() return InfoBarWin[0] end, function()
         end
     end
 
-    if CruiseControl.active then
-        imgui.TextColored(imgui.ImVec4(0.35, 0.90, 0.45, 1.0), icon('GAUGE_HIGH') .. u8('Круиз: Едет по GPS'))
-    elseif CruiseControl.wait_point then
-        imgui.TextColored(imgui.ImVec4(1.0, 0.80, 0.35, 1.0), icon('GAUGE_HIGH') .. u8('Круиз: Ждёт метку'))
-    end
 
     imgui.End()
 end)
@@ -1253,12 +1258,6 @@ imgui.OnFrame(function() return HelpBarWin[0] end, function()
         end
     end
 
-    if settings.knopa.cruise then
-        local cLabel = (CruiseControl.active or CruiseControl.wait_point) and (icon('GAUGE_HIGH') .. u8'Круиз: ВКЛ') or (icon('GAUGE_HIGH') .. u8'Круиз')
-        if imgui.Button(cLabel, imgui.ImVec2(btnW, btnH)) then
-            toggleCruise()
-        end
-    end
 
     imgui.End()
     imgui.PopStyleVar(2)
@@ -1559,7 +1558,7 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
                 for d = 1, 7 do
                     historyDB.weekdays[tostring(d)] = { money = 0, trips = 0, crates = 0 }
                 end
-                save_history_db()
+                save_history_db(true)
                 msg('База данных логов и статистики по дням очищена!')
                 imgui.CloseCurrentPopup()
             end
@@ -1668,11 +1667,7 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
             settings.knopa.lights = ui_btn_lights[0]
             save()
         end
-        imgui.Spacing()
-        if imgui.Checkbox(icon('GAUGE_HIGH') .. u8'Кнопка [ Круиз-контроль ]', ui_btn_cruise) then
-            settings.knopa.cruise = ui_btn_cruise[0]
-            save()
-        end
+
         imgui.Columns(1)
         imgui.EndChild()
 
@@ -1693,12 +1688,6 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
             save()
         end
 
-        imgui.Spacing()
-        imgui.Separator()
-        imgui.Spacing()
-
-        imgui.Text(icon('GAUGE_HIGH') .. u8'Адаптивный круиз-контроль по GPS (/dbcruise):')
-        imgui.TextDisabled(u8'Введите /dbcruise или нажмите кнопку "Круиз", затем поставьте метку на карте — авто само доедет по дорогам.')
 
 
         imgui.EndChild()
@@ -1713,7 +1702,7 @@ imgui.OnFrame(function() return MainMenu[0] end, function()
             imgui.Separator()
             imgui.Text(icon('CODE_BRANCH') .. u8'Версия хелпера: ' .. tostring(thisScript().version))
             imgui.Separator()
-            imgui.Text(icon('TERMINAL') .. u8'Команды: /db — меню, /calc [пример] — калькулятор, /dbcruise — автопилот по метке')
+            imgui.Text(icon('TERMINAL') .. u8'Команды: /db — меню, /calc [пример] — калькулятор, /fixsize — сброс размера')
             imgui.Separator()
             imgui.Text(icon('HEADSET') .. u8'Техническая поддержка:')
             imgui.SameLine()
@@ -1927,100 +1916,6 @@ imgui.OnFrame(function() return FoundUpdateWin[0] end, function()
     imgui.End()
 end)
 
-local function isValidBlip(ok, x, y)
-    if not ok or not x or not y then return false end
-    if math.abs(x) < 1.0 and math.abs(y) < 1.0 then return false end
-    return true
-end
-
-local function stopCruiseControl()
-    CruiseControl.active = false
-    CruiseControl.wait_point = false
-    clearCharTasks(PLAYER_PED)
-    if isCharInAnyCar(PLAYER_PED) then
-        local car = storeCarCharIsInNoSave(PLAYER_PED)
-        setCarCruiseSpeed(car, 0.0)
-        taskWarpCharIntoCarAsDriver(PLAYER_PED, car)
-    end
-end
-
-local function applyMobileAutoDrive(car, tx, ty, tz)
-    setCarEngineOn(car, true)
-    taskCarDriveToCoord(PLAYER_PED, car, tx, ty, tz, 28.0, 2, 0, 7)
-
-    if IS_MOBILE then
-        local cx, cy, cz = getCarCoordinates(car)
-        local dx, dy = tx - cx, ty - cy
-        local dist = math.sqrt(dx * dx + dy * dy)
-        if dist > 3.0 then
-            local targetHeading = math.deg(math.atan2(-dx, dy)) % 360
-            local currentHeading = getCarHeading(car) % 360
-            local diff = ((targetHeading - currentHeading + 540) % 360) - 180
-
-            setGameKeyState(16, 255) -- W / Газ (наземный транспорт)
-            if diff > 12.0 then
-                setGameKeyState(0, -128) -- Поворот влево
-            elseif diff < -12.0 then
-                setGameKeyState(0, 128)  -- Поворот вправо
-            else
-                setGameKeyState(0, 0)
-            end
-        end
-    end
-end
-
-local function startCruiseToPoint(bx, by, bz)
-    CruiseControl.point = { x = bx, y = by, z = bz or 0 }
-    CruiseControl.wait_point = false
-    msg('Координаты места назначения успешно получены!')
-    lua_thread.create(function()
-        while isGamePaused() or isPauseMenuActive() do wait(100) end
-        sampSendChat('/me включает в своём тс адаптивный CRUISE CONTROL и настраивает GPS навигатор')
-        wait(2500)
-        if not isCharInAnyCar(PLAYER_PED) then return end
-        sampSendChat('/do На экране загорается надпись "GPS маршрут успешно проложен, можно ехать".')
-        CruiseControl.active = true
-        wait(2500)
-        if CruiseControl.active then
-            sampSendChat('/do Водитель держит руки на руле, CRUISE CONTROL поддерживает скорость тс.')
-        end
-    end)
-end
-
-function toggleCruise()
-    if CruiseControl.active or CruiseControl.wait_point then
-        stopCruiseControl()
-        msg('Режим "CRUISE CONTROL" отключен!')
-        return
-    end
-
-    if not isCharInAnyCar(PLAYER_PED) then
-        msg('Вы должны находиться в транспортном средстве!')
-        return
-    end
-
-    local car = storeCarCharIsInNoSave(PLAYER_PED)
-    if not isCarEngineOn(car) then
-        msg('Заведите двигатель вашего транспортного средства!')
-        return
-    end
-
-    if getDriverOfCar(car) ~= PLAYER_PED then
-        msg('Вы должны быть водителем транспортного средства!')
-        return
-    end
-
-    local okBlip, bx, by, bz = getTargetBlipCoordinates()
-    if isValidBlip(okBlip, bx, by) then
-        startCruiseToPoint(bx, by, bz)
-        return
-    end
-
-    CruiseControl.point = { x = 0, y = 0, z = 0 }
-    CruiseControl.wait_point = true
-    msg('Откройте карту и поставьте метку, куда нужно доехать.')
-end
-
 function main()
     if not isSampfuncsLoaded() or not isSampLoaded() then return end
     while not isSampAvailable() do wait(100) end
@@ -2041,10 +1936,6 @@ function main()
             wait(200)
             thisScript():reload()
         end)
-    end)
-
-    sampRegisterChatCommand('dbcruise', function()
-        toggleCruise()
     end)
 
     sampRegisterChatCommand('calc', function(arg)
@@ -2070,6 +1961,9 @@ function main()
                     lastSaveClock = os.clock()
                 end
             end
+            if dbDirty and (os.clock() - lastDbSaveClock) >= 2.0 then
+                save_history_db(true)
+            end
         end
     end)
 
@@ -2093,28 +1987,6 @@ function main()
             end
             wasInCar = inCar
 
-            if CruiseControl.wait_point then
-                local okBlip, bx, by, bz = getTargetBlipCoordinates()
-                if isValidBlip(okBlip, bx, by) then
-                    startCruiseToPoint(bx, by, bz)
-                end
-            end
-
-            if CruiseControl.active then
-                if not isCharInAnyCar(PLAYER_PED) then
-                    msg('Вы должны находиться в транспортном средстве!')
-                    stopCruiseControl()
-                elseif not isCarEngineOn(storeCarCharIsInNoSave(PLAYER_PED)) then
-                    msg('Двигатель вашего транспортного средства заглох!')
-                    stopCruiseControl()
-                elseif locateCharInCar2d(PLAYER_PED, CruiseControl.point.x, CruiseControl.point.y, 15, 15, false) then
-                    sampSendChat('/me приехав к пункту назначения отключает в тс адаптивный CRUISE CONTROL')
-                    stopCruiseControl()
-                else
-                    local car = storeCarCharIsInNoSave(PLAYER_PED)
-                    applyMobileAutoDrive(car, CruiseControl.point.x, CruiseControl.point.y, CruiseControl.point.z)
-                end
-            end
         end
     end)
 
@@ -2128,7 +2000,7 @@ function onScriptTerminate(script, game_quit)
     if script == thisScript() then
         flushCompletedTrip()
         save()
-        save_history_db()
+        save_history_db(true)
         if not game_quit and not reload_script then
             print('[Truck Helper] Скрипт был неожиданно остановлен.')
         end
